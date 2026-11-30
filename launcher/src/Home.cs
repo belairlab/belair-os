@@ -120,7 +120,7 @@ public sealed class QuietHome : NUIApplication
  DateTime lastLinesRequest=DateTime.MinValue;
  DateTime linesUpdated=DateTime.MinValue;
  Tizen.NUI.Timer systemTimer;DateTime lastNetScan=DateTime.MinValue;
- string guardStatus="Vérification en cours…";DateTime lastGuard=DateTime.MinValue;bool guardOk;
+ string guardStatus="Vérification en cours…";DateTime lastGuard=DateTime.MinValue;bool guardOk,swuAlert,swuTest;int guardRuns;
  string sysBuild="—",sysOs="—",sysHost="—",sysKernel="—",sysUptime="—";
  string sysIp="—",sysMac="—",sysIface="—",sysCpuModel="—",sysCpuPct="…",sysLoad="—";
  int sysCpuCores=0;long memTotalKb=0,memUsedKb=0;double memPct=0;ulong lastCpuTotal=0,lastCpuIdle=0;
@@ -243,7 +243,7 @@ public sealed class QuietHome : NUIApplication
   facts=new List<string>(randomFacts);factIndex=new Random(Environment.TickCount).Next(facts.Count);lastFactUpdate=DateTime.Now;
   RefreshSource();selected=SourceIndex();BuildPage();
   clockTimer=new Tizen.NUI.Timer(30000);
-  clockTimer.Tick+=(s,e)=>{if(clock!=null)clock.Text=DateTime.Now.ToString("HH:mm");UpdateWorldClock();if(DateTime.Now-lastGuard>=TimeSpan.FromMinutes(10))UpdateGuard();if(briefClock!=null)briefClock.Text=DateTime.Now.ToString("HH:mm");if(WantDark()!=dark){ApplyTheme();BuildPage();}else if(prefWall==1&&WallKind()!=wallKind&&editing==""&&!coverPopupOpen)BuildPage();if(prefRotate&&prefWall!=RotWall()&&editing==""&&!lightOpen&&!appearOpen&&!coverPopupOpen&&!newsMenuOpen&&!pictureOpen&&!cleanOpen){prefWall=RotWall();SavePrefs();ApplyTheme();BuildPage();}if(!isPaused&&ambientRoot==null&&briefRoot==null&&editing==""&&(DateTime.Now-lastInput).TotalSeconds>=AmbientDelay())OpenAmbient();RequestDue();UpdateHero();if(page==0&&!factDetailOpen&&DateTime.Now-lastFactUpdate>=TimeSpan.FromMinutes(15))RotateFact();return true;};clockTimer.Start();RequestHomeData();lastSensorRequest=DateTime.Now;RequestHaStates();MaybeBrief();SendWatch();WriteState("created");
+  clockTimer.Tick+=(s,e)=>{if(clock!=null)clock.Text=DateTime.Now.ToString("HH:mm");UpdateWorldClock();if(DateTime.Now-lastGuard>=TimeSpan.FromMinutes(guardRuns<2?3:10))UpdateGuard();if(briefClock!=null)briefClock.Text=DateTime.Now.ToString("HH:mm");if(WantDark()!=dark){ApplyTheme();BuildPage();}else if(prefWall==1&&WallKind()!=wallKind&&editing==""&&!coverPopupOpen)BuildPage();if(prefRotate&&prefWall!=RotWall()&&editing==""&&!lightOpen&&!appearOpen&&!coverPopupOpen&&!newsMenuOpen&&!pictureOpen&&!cleanOpen){prefWall=RotWall();SavePrefs();ApplyTheme();BuildPage();}if(!isPaused&&ambientRoot==null&&briefRoot==null&&editing==""&&(DateTime.Now-lastInput).TotalSeconds>=AmbientDelay())OpenAmbient();RequestDue();UpdateHero();if(page==0&&!factDetailOpen&&DateTime.Now-lastFactUpdate>=TimeSpan.FromMinutes(15))RotateFact();return true;};clockTimer.Start();RequestHomeData();lastSensorRequest=DateTime.Now;RequestHaStates();MaybeBrief();SendWatch();WriteState("created");
  }
  protected override void OnResume(){base.OnResume();isPaused=false;lastInput=DateTime.Now;clockTimer?.Start();UpdateGuard();if(tabs!=null&&WantDark()!=dark){ApplyTheme();BuildPage();}bool themeDue=WantDark()!=dark;if(themeDue)ApplyTheme();bool rebuild=(themeDue||usageDirty&&(page==0||page==1))&&tabs!=null;usageDirty=false;if(rebuild)BuildPage();if(page==6)StartSystemTimer();RefreshSource();if(tabs!=null&&page==2){RefreshSettings();UpdateFocus(false);}RequestDue();MaybeBrief();SendWatch();WriteState("resumed");}
  protected override void OnAppControlReceived(AppControlReceivedEventArgs e)
@@ -260,6 +260,7 @@ public sealed class QuietHome : NUIApplication
     if(parts.Length>3&&int.TryParse(parts[3],out i)&&i<Math.Min(ArticleLimit(),NewsItems(newsCategoryIndex).Count)){
      newsArticleIndex=i;newsDetailPage=parts.Length>4&&int.TryParse(parts[4],out pg)?pg:0;newsDetailOpen=true;area=9;RequestArticle(SelectedNewsArticle());BuildPage();UpdateFocus(false);}}
   }
+  else if(requested=="show:swu-test"){swuTest=!swuTest;UpdateGuard();BuildPage();}
   else if(requested=="show:brief"){page=0;area=1;selected=0;BuildPage();OpenBrief();}
   else if(requested!=null&&requested.StartsWith("show:quote:")){var qp=requested.Substring(11).Split(':');int qi,qr=0;if(int.TryParse(qp[0],out qi)){if(qp.Length>1)int.TryParse(qp[1],out qr);page=0;area=1;BuildPage();OpenNewsMenu(3);quoteIndex=qi;quoteRange=Math.Max(0,Math.Min(5,qr));area=11;quoteDetailOpen=true;BuildPage();}}
   else if(requested!=null&&requested.StartsWith("show:light:")){page=5;area=1;selected=0;lightId=requested.Substring(11);lightOpen=true;lightRow=0;lightCol=0;BuildPage();}
@@ -746,6 +747,7 @@ public sealed class QuietHome : NUIApplication
   toolbarHint=Text("",1530,170,310,45,24,ink);toolbarHint.HorizontalAlignment=HorizontalAlignment.End;
   detail=Text("",80,1030,1320,35,20,muted);
   notice=Text("",80,1008,1760,34,22,accent);
+  SwuBanner();
   string hintText=newsMenuOpen?(newsDetailOpen?"Retour pour revenir aux actualités":"OK pour ouvrir · Retour pour fermer"):page==1?(AppLibrary.PageCount(library.Count)<=1?"OK pour ouvrir · Retour à l’accueil":libraryPage+1<AppLibrary.PageCount(library.Count)?"Bas pour voir la suite · Retour à l’accueil":"Haut pour la page précédente · Retour à l’accueil"):page==3?"↓ heures · ←/→ défiler · Retour fermer":page==4||page==8||page==9||page==10||page==11?"Retour à l’accueil":"Retour à l’entrée";
   var hint=Text(hintText,1310,1030,530,35,20,muted);hint.HorizontalAlignment=HorizontalAlignment.End;
   if(page==0&&newsMenuOpen){if(newsDetailOpen)BuildNewsDetail();else{BuildNewsDropdown();if(quoteDetailOpen)BuildQuoteDetail();}}
@@ -987,14 +989,27 @@ public sealed class QuietHome : NUIApplication
     appsOff=vconf_get_bool(appsAutoKey,out apps)==0&&apps==0;
    }else notes.Add("applis illisible");
   }catch(Exception ex){notes.Add("applis: "+ex.GetType().Name);}
-  guardOk=fwOff&&appsOff;
-  guardStatus=(guardOk?"Désactivées (TV et applis)":"⚠ "+(fwOff?"":"TV ")+(appsOff?"":"applis ")+"actives")+" · vérifié à "+lastGuard.ToString("HH:mm");
+  bool swuWas=swuAlert;swuAlert=!SwuMasked()||swuTest;guardRuns++;
+  guardOk=fwOff&&appsOff&&!swuAlert;
+  guardStatus=(swuAlert?"⚠ Blocage mise à niveau OS levé":guardOk?"Désactivées (TV, applis, OS)":"⚠ "+(fwOff?"":"TV ")+(appsOff?"":"applis ")+"actives")+" · vérifié à "+lastGuard.ToString("HH:mm");
   try{
-   string line=lastGuard.ToString("yyyy-MM-dd HH:mm:ss")+" firmware="+(fwOff?"off":"ON")+" apps="+(appsOff?"off":"ON")+(notes.Count>0?" · "+string.Join(" · ",notes):"");
+   string line=lastGuard.ToString("yyyy-MM-dd HH:mm:ss")+" firmware="+(fwOff?"off":"ON")+" apps="+(appsOff?"off":"ON")+" os_upgrade_block="+(swuAlert?"OFF":"on")+(notes.Count>0?" · "+string.Join(" · ",notes):"");
    string path="/tmp/quiet-update-guard.txt";var lines=File.Exists(path)?new List<string>(File.ReadAllLines(path)):new List<string>();lines.Add(line);
    File.WriteAllLines(path,lines.Count>30?lines.GetRange(lines.Count-30,30):lines);
   }catch{}
-  if(page==6&&tabs!=null&&notes.Count>0)BuildPage();
+  if(tabs!=null&&(swuAlert!=swuWas||page==6&&notes.Count>0))BuildPage();
+ }
+ // Samsung's OS-upgrade scheduler is masked from a root session; the mask lives in /run and is gone after a cold boot, when the scheduler starts again
+ // (Home cannot see that process itself: SMACK hides System::Privileged /proc entries from app labels)
+ static bool SwuMasked()
+ {
+  try{return new FileInfo("/run/systemd/system/swu-auto-upgrade.service").LinkTarget=="/dev/null";}catch{return false;}
+ }
+ void SwuBanner()
+ {
+  if(!swuAlert)return;
+  var b=Panel(524,152,864,56,new Color(.78f,.16f,.14f,.96f),28);
+  var t=Label("⚠  Mise à niveau Samsung de retour : refuser « Mettre à niveau »",20,0,824,56,22,new Color(1,1,1,1),"Semibold");t.HorizontalAlignment=HorizontalAlignment.Center;b.Add(t);
  }
  void BuildSystemInfo()
  {
