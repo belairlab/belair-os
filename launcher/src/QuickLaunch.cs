@@ -363,7 +363,133 @@ public sealed class QuickLaunch : NUIApplication {
    Tlog("toast "+mode+" set="+a+","+b+","+c+" post="+r);
   }catch(Exception x){Tlog("toast fail "+x.GetType().Name+" "+x.Message);}
  }
- protected override void OnCreate(){base.OnCreate();Window.Default.Hide();try{sharedRoot=DirectoryInfo.SharedTrusted;}catch{}
+ // ---- remote shortcuts: a key is grabbed by name through the Wayland key router while a rule uses it ----
+ // Rules come from Home ("key=action" lines) and are kept here, so they come back when the helper starts at boot.
+ [DllImport("libecore_wl2.so.1")] [return:MarshalAs(UnmanagedType.U1)] static extern bool ecore_wl2_window_keygrab_set(IntPtr win,string key,int mod,int notMod,int priority,int mode);
+ [DllImport("libecore_wl2.so.1")] [return:MarshalAs(UnmanagedType.U1)] static extern bool ecore_wl2_window_keygrab_unset(IntPtr win,string key,int mod,int anyMod);
+ [DllImport("libsource-api.so")] static extern int connect_source(int sourceType);
+ [DllImport("libvconf.so.0")] static extern int vconf_get_int(string key,out int value);
+ [DllImport("libvconf.so.0")] static extern int vconf_set_int(string key,int value);
+ [DllImport("libdali2-csharp-binder.so",EntryPoint="CSharp_Dali_GetNativeWindowHandler")] static extern IntPtr DaliNativeWindow(IntPtr window);
+ const int grabShared=1,grabTopmost=2,grabExclusive=3,grabOverride=4; // Ecore_Wl2_Window_Keygrab_Mode
+ // The Ecore_Wl2 window behind a NUI window: NUI keeps the accessor internal, so it is reached by reflection.
+ static IntPtr NativeWindow(Window w){
+  const System.Reflection.BindingFlags any=System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+  try{var m=typeof(Window).GetMethod("GetNativeWindowHandler",any,null,Type.EmptyTypes,null);if(m!=null)return (IntPtr)m.Invoke(w,null);}catch(Exception x){Tlog("remap handler "+x.GetType().Name);}
+  try{var p=typeof(BaseHandle).GetProperty("SwigCPtr",any);if(p!=null)return DaliNativeWindow(((HandleRef)p.GetValue(w)).Handle);}catch(Exception x){Tlog("remap swig "+x.GetType().Name);}
+  return IntPtr.Zero;
+ }
+ Window keyWin;readonly Dictionary<string,string> remap=new Dictionary<string,string>();readonly HashSet<string> grabbed=new HashSet<string>();bool remapHeld;
+ static string RemapFile(){return System.IO.Path.Combine(SharedDir("config"),"remap.txt");}
+ static Dictionary<string,string> ParseRemap(string text){
+  var d=new Dictionary<string,string>();
+  foreach(var line in (text??"").Split('\n')){int i=line.IndexOf('=');if(i<=0)continue;string k=line.Substring(0,i).Trim(),v=line.Substring(i+1).Trim();
+   if(Regex.IsMatch(k,@"^XF86[A-Za-z0-9]+$")&&Regex.IsMatch(v,@"^(none|home|src:\d{1,3}|app:[A-Za-z0-9._-]+|atv:[^=;\n]{1,60})$"))d[k]=v;}
+  return d;
+ }
+ void LoadRemap(){try{string f=RemapFile();if(File.Exists(f)){remap.Clear();foreach(var kv in ParseRemap(File.ReadAllText(f)))remap[kv.Key]=kv.Value;}}catch(Exception x){Tlog("remap load "+x.GetType().Name);}}
+ void SetRemap(string text){
+  var d=ParseRemap(text);remap.Clear();foreach(var kv in d)remap[kv.Key]=kv.Value;
+  try{File.WriteAllText(RemapFile(),string.Join("\n",remap.Select(kv=>kv.Key+"="+kv.Value)));}catch(Exception x){Tlog("remap save "+x.GetType().Name);}
+  ApplyRemap();
+ }
+ void ApplyRemap(){
+  try{
+   if(remap.Count>0&&keyWin==null){
+    keyWin=new Window("BelAirKeys",new Rectangle(0,0,1,1),true);keyWin.BackgroundColor=new Color(0,0,0,0);keyWin.SetAcceptFocus(false);
+    keyWin.KeyEvent+=OnRemapKey;
+    keyWin.Show();
+   }
+   if(keyWin!=null){
+    IntPtr h=NativeWindow(keyWin);if(h==IntPtr.Zero){Tlog("remap no native window");return;}
+    foreach(var k in grabbed.ToList())if(!remap.ContainsKey(k)){ecore_wl2_window_keygrab_unset(h,k,0,0);grabbed.Remove(k);Tlog("remap release "+k);}
+    foreach(var k in remap.Keys)if(!grabbed.Contains(k)){
+     bool ok=ecore_wl2_window_keygrab_set(h,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(h,k,0,0,0,grabExclusive);
+     if(ok)grabbed.Add(k);Tlog("remap grab "+k+" "+(ok?"ok":"refused"));}
+   }
+   bool want=remap.Count>0;
+   if(want&&!remapHeld){remapHeld=true;System.Threading.Interlocked.Increment(ref haBusy);KeepWarm();}
+   else if(!want&&remapHeld){remapHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
+   try{File.WriteAllText("/tmp/belair-remap.txt",DateTime.Now.ToString("o")+"\nrules="+remap.Count+"\ngrabbed="+string.Join(",",grabbed)+"\n");}catch{}
+  }catch(Exception x){Tlog("remap fail "+x.GetType().Name+" "+x.Message);}
+ }
+ void OnRemapKey(object o,Window.KeyEventArgs e){
+  if(e.Key==null||e.Key.State!=Key.StateType.Down)return;
+  string k=e.Key.KeyPressedName,act;if(!remap.TryGetValue(k,out act))return;
+  Tlog("remap "+k+" -> "+act);RunRemap(act);
+ }
+ static void RunRemap(string act){
+  try{
+   if(act=="none")return;
+   if(act=="home"){LaunchApp("com.samsung.tv.bixby-promotion");return;}
+   if(act.StartsWith("app:")){LaunchApp(act.Substring(4));return;}
+   if(act.StartsWith("src:")){int r=connect_source(int.Parse(act.Substring(4)));Tlog("remap source rc="+r);if(r>=0)LaunchApp("org.tizen.tv-viewer");return;}
+   if(act.StartsWith("atv:")){
+    // An app on the Apple TV: HDMI 1 in front, then Home Assistant asks the Apple TV to open it.
+    int r=connect_source(13);if(r>=0)LaunchApp("org.tizen.tv-viewer");string name=act.Substring(4);
+    Task.Run(()=>{try{string ent="{\"entity_id\":\""+atvEntity+"\"}";HaPost("/api/services/media_player/turn_on",ent);
+     bool ok=HaPost("/api/services/media_player/select_source","{\"entity_id\":\""+atvEntity+"\",\"source\":"+JsonSerializer.Serialize(name)+"}");Tlog("remap atv "+name+" "+ok);}catch(Exception x){Tlog("remap atv "+x.GetType().Name);}});
+   }
+  }catch(Exception x){Tlog("remap run "+x.GetType().Name);}
+ }
+ static int LaunchApp(string id){
+  IntPtr c;int r=app_control_create(out c);if(r!=0)return r;
+  try{r=app_control_set_app_id(c,id);if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);return r;}
+  finally{app_control_destroy(c);}
+ }
+
+ // ---- privacy switches: Samsung's own stop files. A unit that names one in ConditionPathExists=! does not start
+ // while the file exists, so the choice outlives a restart. Removing the file lets the service start again. ----
+ const string atvEntity="media_player.appletv_appletv";
+ // The Apple TV lists its apps only while it is awake: the last list seen is kept for when it sleeps.
+ static string AtvApps(){
+  string cache=System.IO.Path.Combine(SharedDir("config"),"atv-apps.txt"),found="",state="?";
+  try{string json=HaGet("/api/states/"+atvEntity);
+   if(json!=null)using(var doc=JsonDocument.Parse(json)){JsonElement attr,list;state=Str(doc.RootElement,"state");
+    if(doc.RootElement.TryGetProperty("attributes",out attr)&&attr.TryGetProperty("source_list",out list)&&list.ValueKind==JsonValueKind.Array)
+     found=string.Join("\n",list.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).Where(x=>x!=""&&x.Length<=60&&x.IndexOfAny(new[]{'\n','=',';'})<0).Take(80));}
+  }catch(Exception x){Tlog("atv apps "+x.GetType().Name);}
+  try{if(found!="")File.WriteAllText(cache,found);else if(File.Exists(cache))found=File.ReadAllText(cache);}catch{}
+  Tlog("atv apps state="+state+" n="+(found==""?0:found.Split('\n').Length)+" json="+(state!="?"));
+  return found;
+ }
+ const string stopDir="/opt/usr/share/systemd/system",adIdKey="db/setting/ad_id_opt_out";
+ static readonly Dictionary<string,string[]> privacyGroups=new Dictionary<string,string[]>{
+  {"ads",new[]{"pisa-service"}},
+  {"analysis",new[]{"canalysis-daemon"}},
+  {"voice",new[]{"com.samsung.tv.bixby-prov","com.samsung.tv.context-aware-agent","com.samsung.tv.context-aware-service","com.samsung.tv.farfieldvoice","com.samsung.tv.ondevice-voice","com.samsung.tv.voiceid-service","com.samsung.tv.wakeupless","org.tizen.voice-app","org.tizen.voice-client","com.samsung.tv.AICompanionAgent","com.samsung.tv.ai-interpreter-service"}},
+ };
+ static string PrivacyState(){
+  var parts=new List<string>();
+  foreach(var g in privacyGroups){int n=g.Value.Count(f=>File.Exists(System.IO.Path.Combine(stopDir,f)));parts.Add(g.Key+"="+(n==0?0:n==g.Value.Length?1:2));}
+  int ad;parts.Add("adid="+(vconf_get_int(adIdKey,out ad)==0?(ad!=0?1:0):-1));
+  bool writable=false;string probe=System.IO.Path.Combine(stopDir,".belair-probe");
+  try{File.WriteAllText(probe,"");File.Delete(probe);writable=true;}catch(Exception x){Tlog("privacy probe "+x.GetType().Name+" "+x.Message);}
+  parts.Add("writable="+(writable?1:0));
+  return string.Join(";",parts);
+ }
+ static string SetPrivacy(string group,bool on){
+  try{
+   if(group=="adid")return vconf_set_int(adIdKey,on?1:0)==0?"ok":"fail";
+   string[] files;if(!privacyGroups.TryGetValue(group,out files))return "fail";
+   foreach(var f in files){string p=System.IO.Path.Combine(stopDir,f);if(on){if(!File.Exists(p))File.WriteAllText(p,"");}else if(File.Exists(p))File.Delete(p);}
+   Tlog("privacy "+group+"="+(on?1:0));return "ok";
+  }catch(Exception x){Tlog("privacy "+group+" "+x.GetType().Name);return "denied";}
+ }
+ static int ReplyConfig(string state,string result,string apps=null){
+  IntPtr c;int r=app_control_create(out c);if(r!=0)return r;
+  try{
+   r=app_control_set_app_id(c,"com.samsung.tv.bixby-promotion");
+   if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");
+   if(r==0)r=app_control_add_extra_data(c,"quiet_page","config");
+   if(r==0)r=app_control_add_extra_data(c,"quiet_privacy_state",state);
+   if(r==0&&result!=null)r=app_control_add_extra_data(c,"quiet_config_result",result);
+   if(r==0&&!string.IsNullOrEmpty(apps))r=app_control_add_extra_data(c,"quiet_atv_apps",apps);
+   if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);
+   return r;
+  }finally{app_control_destroy(c);}
+ }
+ protected override void OnCreate(){base.OnCreate();Window.Default.Hide();try{sharedRoot=DirectoryInfo.SharedTrusted;}catch{}LoadRemap();ApplyRemap();
   // Open the Home Assistant connection now: the first TLS handshake and JIT otherwise land on the first button press.
   Task.Run(()=>{try{var sw=Stopwatch.StartNew();HaStatesJson("");Tlog("warmup "+sw.ElapsedMilliseconds+"ms");}catch{}});}
  static readonly DateTime procStart=Process.GetCurrentProcess().StartTime;
@@ -373,11 +499,20 @@ public sealed class QuickLaunch : NUIApplication {
   // Commands that act on the home (Home Assistant services, Apple TV, Plex, banners) are accepted from BelAir's Home only.
   string caller="";try{caller=e.ReceivedAppControl.CallerApplicationId??"";}catch{}
   if(caller!="com.samsung.tv.bixby-promotion"){
-   foreach(var key in new[]{"quiet_ha_calls","quiet_ha_calls_silent","quiet_ha_domain","quiet_ha_batch","quiet_channel","quiet_plex_play","quiet_govee_scene","quiet_toast"}){
+   foreach(var key in new[]{"quiet_ha_calls","quiet_ha_calls_silent","quiet_ha_domain","quiet_ha_batch","quiet_channel","quiet_plex_play","quiet_govee_scene","quiet_toast","quiet_remap","quiet_privacy","quiet_privacy_request"}){
     string v;if(e.ReceivedAppControl.ExtraData.TryGet(key,out v)){Tlog("refused "+key+" from "+(caller==""?"?":caller));if(idleTimer==null&&!watchHeld)Exit();return;}
    }
   }string kind;bool preload=e.ReceivedAppControl.ExtraData.TryGet("launch_type",out kind)&&kind=="preload";
   string toast;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_toast",out toast)&&!string.IsNullOrEmpty(toast)){string mode;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_toast_mode",out mode))mode="active";if(mode=="window"){string tt;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_toast_title",out tt))tt="BelAir OS";ShowBanner(tt,toast);return;}ToastProbe(toast,mode);if(idleTimer==null)Exit();return;}
+  string remapText;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_remap",out remapText)){SetRemap(remapText);string w0;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_watch",out w0)){if(idleTimer==null)Exit();return;}}
+  string privacy,privacyReq;bool wantPrivacy=e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy",out privacy)&&!string.IsNullOrEmpty(privacy);
+  if(wantPrivacy||e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy_request",out privacyReq)){
+   string outcome=null;if(wantPrivacy){var pv=privacy.Split('=');outcome=pv.Length==2?SetPrivacy(pv[0],pv[1]=="1"):"fail";}
+   if(wantPrivacy){ReplyConfig(PrivacyState(),outcome);if(idleTimer==null)Exit();return;}
+   haLast=DateTime.UtcNow;System.Threading.Interlocked.Increment(ref haBusy);
+   Task.Run(()=>{try{ReplyConfig(PrivacyState(),null,AtvApps());}catch{}finally{haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}});
+   KeepWarm();return;
+  }
   string watch;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_watch",out watch)){if(watch=="1")StartWatch();else StopWatch();if(idleTimer==null&&!watchHeld)Exit();return;}
   string articleUrl;
   if(e.ReceivedAppControl.ExtraData.TryGet("quiet_article_request",out articleUrl)&&!string.IsNullOrEmpty(articleUrl)){
