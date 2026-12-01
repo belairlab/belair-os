@@ -973,10 +973,10 @@ public sealed class QuietHome : NUIApplication
   var v=Label(val,326,y,518,36,22,ink,"Semibold");panel.Add(v);return v;
  }
  // ---- update guard: keep the firmware and app auto-updates off (an update could replace BelAir OS or close the root access) ----
- const string fwAutoKey="db/menu/support/softwareupdate/autoupdate",appsAutoKey="db/apps/auto_update";
+ const string fwAutoKey="db/menu/support/softwareupdate/autoupdate",appsAutoKey="db/apps/auto_update",otnKey="db/menu/support/softwareupdate/enable_standaloneOTN";
  void UpdateGuard()
  {
-  lastGuard=DateTime.Now;var notes=new List<string>();bool fwOff=false,appsOff=false;
+  lastGuard=DateTime.Now;var notes=new List<string>();bool fwOff=false,appsOff=false,otnOff=true;
   try{
    int fw;if(vconf_get_int(fwAutoKey,out fw)==0){
     if(fw!=0){bool done=false;try{done=CSharpSetItemValue("autoupdate","0");}catch{}int again;if(!(vconf_get_int(fwAutoKey,out again)==0&&again==0))done=vconf_set_int(fwAutoKey,0)==0;notes.Add("firmware réactivé → "+(done?"recoupé":"échec"));}
@@ -989,11 +989,17 @@ public sealed class QuietHome : NUIApplication
     appsOff=vconf_get_bool(appsAutoKey,out apps)==0&&apps==0;
    }else notes.Add("applis illisible");
   }catch(Exception ex){notes.Add("applis: "+ex.GetType().Name);}
-  bool swuWas=swuAlert;swuAlert=!SwuMasked()||swuTest;guardRuns++;
-  guardOk=fwOff&&appsOff&&!swuAlert;
-  guardStatus=(swuAlert?"⚠ Blocage mise à niveau OS levé":guardOk?"Désactivées (TV, applis, OS)":"⚠ "+(fwOff?"":"TV ")+(appsOff?"":"applis ")+"actives")+" · vérifié à "+lastGuard.ToString("HH:mm");
   try{
-   string line=lastGuard.ToString("yyyy-MM-dd HH:mm:ss")+" firmware="+(fwOff?"off":"ON")+" apps="+(appsOff?"off":"ON")+" os_upgrade_block="+(swuAlert?"OFF":"on")+(notes.Count>0?" · "+string.Join(" · ",notes):"");
+   int otn;if(vconf_get_bool(otnKey,out otn)==0){
+    if(otn!=0){bool done=vconf_set_bool(otnKey,0)==0;notes.Add("OTN autonome réactivé → "+(done?"recoupé":"échec"));}
+    otnOff=vconf_get_bool(otnKey,out otn)==0&&otn==0;
+   }
+  }catch(Exception ex){notes.Add("OTN: "+ex.GetType().Name);}
+  bool swuWas=swuAlert;swuAlert=!SwuMasked()||swuTest;guardRuns++;
+  guardOk=fwOff&&appsOff&&otnOff&&!swuAlert;
+  guardStatus=(swuAlert?"⚠ Blocage mise à niveau OS levé":guardOk?"Désactivées (TV, applis, OS)":"⚠ "+(fwOff?"":"TV ")+(appsOff?"":"applis ")+(otnOff?"":"OTN ")+"actives")+" · vérifié à "+lastGuard.ToString("HH:mm");
+  try{
+   string line=lastGuard.ToString("yyyy-MM-dd HH:mm:ss")+" firmware="+(fwOff?"off":"ON")+" apps="+(appsOff?"off":"ON")+" otn="+(otnOff?"off":"ON")+" os_upgrade_block="+(swuAlert?"OFF":"on")+(notes.Count>0?" · "+string.Join(" · ",notes):"");
    string path="/tmp/quiet-update-guard.txt";var lines=File.Exists(path)?new List<string>(File.ReadAllLines(path)):new List<string>();lines.Add(line);
    File.WriteAllLines(path,lines.Count>30?lines.GetRange(lines.Count-30,30):lines);
   }catch{}
