@@ -762,6 +762,7 @@ public sealed class QuietHome : NUIApplication
   selected=Math.Max(0,Math.Min(selected,slots.Count-1));UpdateFocus(false);
   if(page==10&&mapSel>=0)ApplyMapMode();
   if(page!=11&&findUnlocked){findUnlocked=false;pinEntry="";findFocus="";findZoom=-1;panWx=0;panWy=0;findPan=false;}
+  ApplyGlass();PageVeil();
   buildMilliseconds=stopwatch.ElapsedMilliseconds;WriteState("page_ready");
  }
  void BuildForecast()
@@ -2420,7 +2421,7 @@ public sealed class QuietHome : NUIApplication
  void UpdateFocus(bool animate=true)
  {
   if(focusAnimation!=null){focusAnimation.Stop();focusAnimation.Dispose();focusAnimation=null;}
-  if(animate)focusAnimation=new Animation(180);
+  if(animate)focusAnimation=new Animation(320);Slot focusedSlot=null;
   // tab bar: the current page is a soft capsule; while the bar has focus it turns into a solid capsule (white in dark, accent in light)
   for(int i=0;i<tabs.Length;i++){bool act=tabPage[i]==page,hot=act&&area==0;
    tabs[i].TextColor=hot?(dark?new Color(.04f,.06f,.10f,1):white):act?ink:muted;tabs[i].FontFamily="Quiet Inter "+(act?"Semibold":"Medium");
@@ -2439,12 +2440,14 @@ public sealed class QuietHome : NUIApplication
    if(restBg.TryGetValue(s.Card,out var rb))s.Card.BackgroundColor=f?(dark?new Color(1,1,1,.24f):new Color(1,1,1,1)):rb;
    s.Card.BoxShadow=FocusShadow(f);
    var pos=new Position(s.X+s.W/2f,s.Y+s.H/2f-(f&&(s.Row==0||(page==1||page==8)&&s.Row>=0)?5:0),0);
-   if(animate){focusAnimation.AnimateTo(s.Card,"Scale",new Vector3(scale,scale,1));focusAnimation.AnimateTo(s.Card,"Position",pos);}else{s.Card.Scale=new Vector3(scale,scale,1);s.Card.Position=pos;}
+   if(f)focusedSlot=s;
+   if(animate){var af=f?springOut:easeOut;focusAnimation.AnimateTo(s.Card,"Scale",new Vector3(scale,scale,1),af);focusAnimation.AnimateTo(s.Card,"Position",pos,af);}else{s.Card.Scale=new Vector3(scale,scale,1);s.Card.Position=pos;}
    if(s.Shadow!=null)s.Shadow.Opacity=f?1:.55f;
    if(s.FocusRing!=null)s.FocusRing.Opacity=f?1:0;
    if(s.Label!=null&&page!=2)s.Label.FontFamily="Quiet Inter "+(f?"Semibold":"Medium");
    if(f&&!coverPopupOpen&&!lightOpen&&!pictureOpen&&!cleanOpen&&!lineDetailOpen&&!forecastDetailOpen&&!newsDetailOpen&&!factDetailOpen)s.Card.RaiseToTop();
   }
+  var fc=focusedSlot?.Card;if(animate&&fc!=null&&fc!=lastFocusCard)Sheen(focusedSlot);lastFocusCard=fc;
   if(page==5)foreach(var id in haLampId)SetLampVisual(id);
   if(page==0&&homeShelf==1)UpdateInfoHero();
   for(int i=0;i<hourCards.Count;i++){
@@ -2643,6 +2646,7 @@ public sealed class QuietHome : NUIApplication
  }
  void Activate()
  {
+  Press(slots[selected].Card);
   string a=slots[selected].Action;notice.Text="";
   if(a=="news"){OpenNewsMenu(0);return;}
   if(a=="markets"){OpenNewsMenu(3);return;}
@@ -2912,8 +2916,8 @@ public sealed class QuietHome : NUIApplication
   configValues.Clear();configStatus.Clear();configTracks.Clear();configKnobs.Clear();configRowY.Clear();
   configDim=Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=new Color(0,0,0,dark?.45f:.25f)});
   int pw=1160,ph=1000,px=1920-40-pw,py=40;
-  var sheet=Panel(configSlideIn?1920:px,py,pw,ph,dark?new Color(.10f,.11f,.15f,1):new Color(.99f,.98f,.96f,1),44);sheet.BorderlineWidth=1;sheet.BorderlineColor=GlassEdge();sheet.BoxShadow=new Shadow(80f,new Color(0,0,0,.35f),new Vector2(0,30));
-  configSheet=sheet;
+  var sheet=Panel(configSlideIn?1920:px,py,pw,ph,dark?new Color(.10f,.11f,.15f,.88f):new Color(.99f,.98f,.96f,.90f),44);sheet.BorderlineWidth=1;sheet.BorderlineColor=GlassEdge();sheet.BoxShadow=new Shadow(80f,new Color(0,0,0,.35f),new Vector2(0,30));
+  configSheet=sheet;AddGlass(sheet,pw,ph,44);
   sheet.Add(Label("Configuration",56,40,800,56,44,ink,"Display"));
   sheet.Add(Label(configNote!=""?configNote:"Les choix s’appliquent tout de suite et restent après un redémarrage.",58,100,pw-116,32,20,configNote!=""?accent:muted,"Medium"));
   configFocus=new View{Size2D=new Size2D(pw-80,58),CornerRadius=new Vector4(20,20,20,20),BackgroundColor=Sf(.92f,.91f,.89f,1),BorderlineWidth=3,BorderlineColor=accent};sheet.Add(configFocus);
@@ -3018,6 +3022,85 @@ public sealed class QuietHome : NUIApplication
   else if(!privacyWritable)configNote="Vie privée : une session root doit d’abord autoriser ces interrupteurs.";
   if(configOpen&&!configClosing&&configSheet!=null){for(int i=0;i<privacyRows.Length;i++)PaintSwitch(i,true);if(configNote!="")BuildPage();}
  }
+ // ---- Motion and glass, in the spirit of tvOS: the focused card lifts with a small spring and a sheen sweeps
+ // across it, OK presses it in, pages fade in, and glass panels get a specular top and a light rim. ----
+ static readonly AlphaFunction springOut=new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutBack);
+ View lastFocusCard;int lastBuiltPage=-1;
+ string GlassFile(int w,int h,int r)
+ {
+  try{
+   string dir=System.IO.Path.Combine(Current.DirectoryInfo.Data,"glass");Directory.CreateDirectory(dir);
+   string file=System.IO.Path.Combine(dir,"g2-"+w+"x"+h+"-"+r+(dark?"d":"l")+".svg");
+   if(!File.Exists(file)){
+    string top=dark?".16":".60",rim=dark?".42":".95",rimMid=dark?".08":".35",rimEnd=dark?".22":".55";float rr=Math.Max(0,r-.75f);
+    File.WriteAllText(file,"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""+w+"\" height=\""+h+"\" viewBox=\"0 0 "+w+" "+h+"\"><defs>"
+     +"<linearGradient id=\"t\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\""+top+"\"/><stop offset=\".45\" stop-color=\"#fff\" stop-opacity=\"0\"/></linearGradient>"
+     +"<linearGradient id=\"e\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\""+rim+"\"/><stop offset=\".5\" stop-color=\"#fff\" stop-opacity=\""+rimMid+"\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\""+rimEnd+"\"/></linearGradient></defs>"
+     +"<rect width=\""+w+"\" height=\""+h+"\" rx=\""+r+"\" fill=\"url(#t)\"/>"
+     +"<rect x=\".75\" y=\".75\" width=\""+(w-1.5f).ToString(CultureInfo.InvariantCulture)+"\" height=\""+(h-1.5f).ToString(CultureInfo.InvariantCulture)+"\" rx=\""+rr.ToString(CultureInfo.InvariantCulture)+"\" fill=\"none\" stroke=\"url(#e)\" stroke-width=\"1.5\"/></svg>");
+   }
+   return file;
+  }catch{return "";}
+ }
+ void AddGlass(View v,int w,int h,int r)
+ {
+  string f=GlassFile(w,h,r);if(f=="")return;
+  var hl=new ImageView{ResourceUrl=f,Size2D=new Size2D(w,h)};v.Add(hl);hl.LowerToBottom();
+ }
+ void ApplyGlass()
+ {
+  var gf=GlassFill();
+  foreach(var v in scene.ToList())GlassWalk(v,gf,0);
+ }
+ void GlassWalk(View v,Color gf,int depth)
+ {
+  if(v==null||depth>2)return;
+  var bg=v.BackgroundColor;uint n=v.ChildCount;
+  if(bg!=null&&Math.Abs(bg.A-gf.A)<.01f&&Math.Abs(bg.R-gf.R)<.01f&&Math.Abs(bg.G-gf.G)<.01f&&Math.Abs(bg.B-gf.B)<.01f){
+   var sz=v.Size2D;if(sz.Width>=40&&sz.Height>=30){var cr=v.CornerRadius;AddGlass(v,sz.Width,sz.Height,cr==null?0:(int)cr.X);}
+  }
+  for(uint i=0;i<n;i++){var c=v.GetChildAt(i) as View;if(c!=null)GlassWalk(c,gf,depth+1);}
+ }
+ string SheenFile()
+ {
+  try{
+   string file=System.IO.Path.Combine(Current.DirectoryInfo.Data,"sheen1.svg");
+   if(!File.Exists(file))File.WriteAllText(file,"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"160\" height=\"400\" viewBox=\"0 0 160 400\"><defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\"0\"/><stop offset=\".5\" stop-color=\"#fff\" stop-opacity=\".38\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0\"/></linearGradient></defs><polygon points=\"60,0 160,0 100,400 0,400\" fill=\"url(#g)\"/></svg>");
+   return file;
+  }catch{return "";}
+ }
+ void Sheen(Slot s)
+ {
+  try{
+   string f=SheenFile();if(f==""||s.W<60||s.H<40)return;
+   var cr=s.Card.CornerRadius;
+   var host=new View{Size2D=new Size2D(s.W,s.H),CornerRadius=cr,ClippingMode=ClippingModeType.ClipChildren};
+   int bw=Math.Max(90,Math.Min(260,s.W/3)),bh=s.H+80;
+   var band=new ImageView{ResourceUrl=f,Size2D=new Size2D(bw,bh),FittingMode=FittingModeType.ScaleToFill,Position2D=new Position2D(-bw-20,-40),Opacity=dark?.5f:.75f};
+   host.Add(band);s.Card.Add(host);
+   var a=new Animation(Math.Min(950,520+s.W/2));a.AnimateTo(band,"PositionX",(float)(s.W+20),easeInOut);
+   a.Finished+=(o,e)=>{try{host.Unparent();host.Dispose();}catch{}};a.Play();
+  }catch{}
+ }
+ void Press(View c)
+ {
+  try{
+   if(c==null)return;var sc=new Vector3(c.Scale.X,c.Scale.Y,1);
+   var down=new Animation(100);down.AnimateTo(c,"Scale",new Vector3(sc.X*.95f,sc.Y*.95f,1),easeOut);
+   var up=new Animation(300);up.AnimateTo(c,"Scale",sc,springOut);
+   down.Finished+=(o,e)=>{try{up.Play();}catch{}};down.Play();
+  }catch{}
+ }
+ void PageVeil()
+ {
+  try{
+   if(lastBuiltPage<0||page==lastBuiltPage){lastBuiltPage=page;return;}
+   lastBuiltPage=page;
+   var veil=Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=dark?new Color(.043f,.051f,.078f,1):new Color(.933f,.941f,.957f,1),Opacity=.7f});
+   var a=new Animation(340);a.AnimateTo(veil,"Opacity",0f,easeOut);
+   a.Finished+=(o,e)=>{try{if(scene.Remove(veil)){Window.Default.Remove(veil);veil.Dispose();}}catch{}};a.Play();
+  }catch{}
+ }
  // ---- Button picker: a list that slides over the sheet, to choose a button's action directly ----
  bool pickerOpen,pickerClosing;int pickerSel,pickerScroll;List<string[]> pickerItems=new List<string[]>();View pickerPanel,pickerList,pickerFocus;
  readonly List<string> atvApps=new List<string>();
@@ -3052,7 +3135,7 @@ public sealed class QuietHome : NUIApplication
   if(configSheet==null)return;
   int pw=1160,ph=1000;configSheet.ClippingMode=ClippingModeType.ClipChildren;
   var p=new View{Position2D=new Position2D(slide?pw:0,0),Size2D=new Size2D(pw,ph),BackgroundColor=dark?new Color(.10f,.11f,.15f,1):new Color(.99f,.98f,.96f,1),CornerRadius=new Vector4(44,44,44,44)};
-  configSheet.Add(p);pickerPanel=p;
+  configSheet.Add(p);pickerPanel=p;AddGlass(p,pw,ph,44);
   p.Add(Label(remapKeys[configRow][1],56,40,pw-112,56,42,ink,"Display"));
   p.Add(Label("Ce bouton fera ce choix partout, même dans une autre app.",58,100,pw-116,30,20,muted,"Medium"));
   var viewport=new View{Position2D=new Position2D(40,150),Size2D=new Size2D(pw-80,pickerVisible*pickerRowH),ClippingMode=ClippingModeType.ClipChildren};p.Add(viewport);
