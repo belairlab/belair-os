@@ -3158,11 +3158,11 @@ public sealed class QuietHome : NUIApplication
   LiquidGlass(sheet,46f);sheet.BoxShadow=new Shadow(90f,new Color(0,0,0,dark?.45f:.22f),new Vector2(0,34));ccSheet=sheet;AddGlassStrong(sheet,pw,ph,48);
   var now=DateTime.Now;
   sheet.Add(Label(now.ToString("HH:mm"),pad,22,320,80,70,ink,"Display"));
-  sheet.Add(Label(char.ToUpper(frDays[(int)now.DayOfWeek][0])+frDays[(int)now.DayOfWeek].Substring(1)+" "+now.Day+" "+frMonths[now.Month-1],pad,104,inner,30,21,muted,"Medium"));
+  sheet.Add(Label(char.ToUpper(frDays[(int)now.DayOfWeek][0])+frDays[(int)now.DayOfWeek].Substring(1)+" "+now.Day+" "+frMonths[now.Month-1],pad,96,inner,28,21,muted,"Medium"));
   var brand=Label("BelAir OS",pad,48,inner,30,19,muted,"Semibold");brand.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(brand);
-  int y=146;
+  int y=134;
   for(int r=0;r<ccLayout.Length;r++){
-   var ids=ccLayout[r];bool slider=ids.Length==1,compact=r==ccLayout.Length-1;int h=slider?84:compact?76:100,w=slider?inner:(inner-gap)/2;
+   var ids=ccLayout[r];bool slider=ids.Length==1,compact=false;int h=slider?84:compact?76:100,w=slider?inner:(inner-gap)/2;
    for(int c=0;c<ids.Length;c++){
     string id=ids[c];var info=ccInfo[id];int x=pad+c*(w+gap);bool on=CcOn(id);
     var card=new View{Size2D=new Size2D(w,h),BackgroundColor=CcTileBg(on),CornerRadius=new Vector4(28,28,28,28),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(x+w/2f,y+h/2f,0)};sheet.Add(card);AddGlass(card,w,h,28);
@@ -3182,7 +3182,7 @@ public sealed class QuietHome : NUIApplication
    }
    y+=h+gap;
   }
-  var hint=Label("←/→ régler ou choisir · OK activer · Retour fermer",0,ph-46,pw,28,17,muted,"Medium");hint.HorizontalAlignment=HorizontalAlignment.Center;sheet.Add(hint);
+  var hint=Label("←/→ régler ou choisir · OK activer · Retour fermer",0,ph-42,pw,28,17,muted,"Medium");hint.HorizontalAlignment=HorizontalAlignment.Center;sheet.Add(hint);
   ccSel=Math.Max(0,Math.Min(ccSel,ccTiles.Count-1));CcFocus(-1,false);
   if(ccSlideIn){ccSlideIn=false;ccDim.Opacity=0;var a=new Animation(380);a.AnimateTo(sheet,"PositionX",(float)px,springOut);a.AnimateTo(ccDim,"Opacity",1f,easeOut);a.Play();}
  }
