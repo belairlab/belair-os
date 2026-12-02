@@ -1,6 +1,6 @@
 # BelAir OS
 
-**BelAir OS** est un launcher sur mesure pour une TV **Samsung S95H (Tizen 9)** rootée : il remplace l'accueil Samsung par une interface rapide, en français, qui réunit la TV, l'Apple TV, Plex, la maison connectée (Home Assistant), les transports, la météo, la bourse et l'électricité.
+**BelAir OS** est un launcher sur mesure pour une TV **Samsung S95H (Tizen 9)** rootée : il remplace l'accueil Samsung par une interface rapide, en français, qui réunit la TV, l'Apple TV, Plex, la maison connectée (Home Assistant), les transports, la météo, l'actualité, la bourse et l'électricité. Un **Centre de contrôle** façon Apple TV, des **raccourcis de télécommande**, des **interrupteurs vie privée** et un **garde-fou contre les mises à niveau Samsung** complètent l'ensemble.
 
 Il est construit sur [Quiet Tizen](docs/quiet-tizen.md) (launcher natif NUI/C#, outils de nettoyage et de restauration) et en garde les principes : tout est réversible, rien ne tourne en root en permanence, et la TV reste une TV (HDMI, son, réseau, Bluetooth intacts).
 
@@ -11,10 +11,14 @@ Il est construit sur [Quiet Tizen](docs/quiet-tizen.md) (launcher natif NUI/C#, 
 ## Sommaire
 
 - [Pages](#pages)
+- [Centre de contrôle](#centre-de-contrôle)
+- [Actualités](#actualités)
 - [Maison connectée](#maison-connectée)
 - [Divertissement](#divertissement)
 - [Infos du quotidien](#infos-du-quotidien)
 - [Réglages et apparence](#réglages-et-apparence)
+- [Télécommande et vie privée](#télécommande-et-vie-privée)
+- [Mises à niveau Samsung bloquées](#mises-à-niveau-samsung-bloquées)
 - [Architecture](#architecture)
 - [Installer et déployer](#installer-et-déployer)
 - [Données personnelles](#données-personnelles)
@@ -32,10 +36,28 @@ Il est construit sur [Quiet Tizen](docs/quiet-tizen.md) (launcher natif NUI/C#, 
 | **Vélos** | Les 4 stations Vélib' les plus proches (vélos mécaniques, électriques, places) et les Lime disponibles sur un plan des rues (Plan IGN) centré sur le domicile ; les flèches parcourent le plan (autonomie de chaque Lime) |
 | **Localiser** | Protégée par un code PIN : les appareils et objets de Localiser (intégration iCloud de Home Assistant) avec lieu, distance, batterie et dernière localisation, sur un plan des rues ; OK centre la carte sur un appareil, un appui long le fait sonner après confirmation |
 | **Énergie** | Consommation électrique quotidienne sur 30 jours (Linky / Octopus) |
-| **Système** | Infos TV : système, réseau, processeur, mémoire, stockage |
-| **Réglages** | Volume, luminosité et contraste, mode d'image, mode jeu, son, minuterie, réseau, thème, couleur, fond d'écran, brief du matin |
 
-Pages ouvertes depuis l'accueil : **Météo** (prévisions horaires et 7 jours), **Information trafic** (métro et RER), **Actualités** (franceinfo, articles complets avec photos) et **Bourse** (13 valeurs, graphiques).
+Pages ouvertes depuis l'accueil : **Météo** (prévisions horaires et 7 jours), **Information trafic** (métro et RER) et **Actualités** (Paris, France, Monde, Bourse). **Réglages** et **Système** s'ouvrent depuis le [Centre de contrôle](#centre-de-contrôle).
+
+## Centre de contrôle
+
+Le bouton réglages, en haut à droite, ouvre un panneau qui glisse depuis la droite, comme sur l'Apple TV : verre translucide qui floute l'accueil derrière, heure et date, et des tuiles qui grossissent au focus.
+
+![Centre de contrôle](docs/screenshots/centre-controle.jpg)
+
+- **Curseurs** volume et luminosité, réglés avec ←/→ et mis à jour en direct.
+- **Interrupteurs** : son, mode jeu, minuterie, thème (auto, clair, sombre), écran de veille.
+- **Raccourcis** vers le mode d'image, le rétroéclairage, la [Configuration](#télécommande-et-vie-privée), les pages **Réglages** et **Système**, les paramètres Samsung et le réseau.
+
+## Actualités
+
+Une édition plein écran inspirée d'Apple News : l'article à la une en grand avec sa photo et son titre, les quatre titres suivants à côté avec la source et l'heure relative (« il y a 2 h », « hier, 15:09 »). Les rubriques Paris, France, Monde et Bourse sont des pastilles à la couleur d'accent ; les titres s'affichent en entier.
+
+| | |
+|---|---|
+| ![Actualités](docs/screenshots/actualites.jpg) | ![Article](docs/screenshots/article.jpg) |
+
+L'article s'ouvre comme une double page de magazine : la photo (zoom lent), le titre et la progression à gauche, le texte à droite dans une colonne d'environ 70 caractères ; les pages glissent quand on les tourne. Le tout suit le thème clair ou sombre.
 
 ## Maison connectée
 
@@ -99,7 +121,7 @@ La page est protégée par un code à 4 chiffres choisi sur la TV (stocké hach�
 | | |
 |---|---|
 | ![Brief du matin](docs/screenshots/brief.jpg) **Brief du matin** — au premier allumage entre 5 h et 11 h : météo, métro, maison, électricité, Félix, Plex. | ![Météo](docs/screenshots/meteo.jpg) **Météo** — heure par heure (température, ressenti, pluie, vent) et 7 jours, avec source de secours. |
-| ![Trafic](docs/screenshots/metro.jpg) **Information trafic** — passages en temps réel à Bel-Air dans les deux sens, état des 16 lignes de métro et 5 RER. | ![Bourse](docs/screenshots/bourse.jpg) **Bourse** — CAC 40, Euro Stoxx 50, S&P 500, QQQ, NVIDIA, AMD, Micron, SanDisk, Alphabet, Apple, or, cuivre, EUR/USD ; graphique Jour à Max. |
+| ![Trafic](docs/screenshots/metro.jpg) **Information trafic** — passages en temps réel à Bel-Air dans les deux sens, état des 16 lignes de métro et 5 RER. | ![Bourse](docs/screenshots/bourse.jpg) **Bourse** (rubrique des Actualités) — CAC 40, Euro Stoxx 50, S&P 500, QQQ, NVIDIA, AMD, Micron, SanDisk, Alphabet, Apple, or, cuivre, EUR/USD ; graphique Jour à Max. |
 | ![Énergie](docs/screenshots/energie.jpg) **Énergie** — 30 derniers jours, coût, moyenne, mois en cours. | ![Système](docs/screenshots/systeme.jpg) **Système** — santé de la TV en direct. |
 
 La tuile météo annonce la **pluie dans l'heure** (prévision par quart d'heure). « Le saviez-vous ? » puise dans les anecdotes de la page d'accueil de Wikipédia (actuelles et archives), renouvelées chaque jour.
@@ -114,8 +136,25 @@ La tuile météo annonce la **pluie dans l'heure** (prévision par quart d'heure
 
 - **Apparence** : une feuille dédiée pour choisir le thème (automatique, clair, sombre), le fond d'écran avec aperçus et la couleur d'accent (7 couleurs) ; fonds d'écran Classique, Météo, Affiche Plex, Aurore ou **Années 70** (soleil rétro rayé, crème et rouille).
 - **Économiseur d'écran** pour l'OLED : horloge qui se déplace, météo, températures intérieures, métro.
+- **Mouvement façon tvOS** : la tuile au focus se soulève avec un léger rebond et un reflet la balaie, OK l'enfonce, les pages s'enchaînent en fondu ; les panneaux de verre ont un reflet discret.
+- L'image du programme en cours ne sert de fond à l'accueil que si elle est assez grande (pas d'image pixelisée).
 
 ![Applis](docs/screenshots/applis.jpg)
+
+## Télécommande et vie privée
+
+La tuile **Configuration** (Réglages, ou Centre de contrôle) ouvre une feuille en deux parties.
+
+| | |
+|---|---|
+| ![Configuration](docs/screenshots/configuration.jpg) | ![Choix d'un raccourci](docs/screenshots/raccourcis.jpg) |
+
+- **Raccourcis de la télécommande** : les boutons Netflix, Prime Video, Disney+, Samsung TV Plus, YouTube et IA peuvent ouvrir une appli de la TV, une **appli de l'Apple TV** (passage sur HDMI 1 puis lancement par Home Assistant), une entrée, l'accueil BelAir OS, ou ne rien faire. OK ouvre la liste, qui suggère l'appli équivalente en tête. Les touches sont capturées par le routeur de touches de la TV : elles fonctionnent par-dessus n'importe quelle appli et après un redémarrage.
+- **Vie privée** : bloquer la publicité ciblée, l'analyse du visionnage, le suivi publicitaire, les assistants vocaux et l'IA. Chaque ligne affiche « Bloqué » ou « Autorisé ». Les services sont coupés par les fichiers d'arrêt prévus par Samsung (ils ne démarrent plus, même après un redémarrage) ; supprimer le fichier les rétablit. Une seule fois, une session root donne à BelAir OS l'accès à ce dossier (`recipes/privacy-access.sh`, avec sauvegarde et script de retour arrière). La reconnaissance du contenu à l'écran (ACR) n'a pas de tel fichier et n'est pas couverte.
+
+## Mises à niveau Samsung bloquées
+
+Une mise à niveau du système (Tizen 10) effacerait le root et BelAir OS. Elle est bloquée sur la TV : applis de mise à jour désactivées, mise à jour automatique et mise à jour « autonome » coupées, recherche en arrière-plan masquée. BelAir OS remet ces réglages à chaque lancement et affiche un **bandeau rouge** si le blocage saute (par exemple après une coupure de courant). La seule barrière vraiment permanente reste un blocage sur la box des serveurs de mise à jour Samsung (`osb-v2.samsungqbe.com`, `osb.samsungqbe.com`, `otn2.samsungcloudcdn.com`, `qoe.samsungcloud.tv`).
 
 ## Architecture
 
@@ -128,7 +167,7 @@ La tuile météo annonce la **pluie dans l'heure** (prévision par quart d'heure
 ```
 
 - `launcher/src/Home.cs` — l'interface (pages, navigation télécommande, panneaux).
-- `launcher/src/QuickLaunch.cs` — l'assistant réseau : il interroge les services, met les images en cache et répond à l'interface. Il reste actif 10 minutes et ouvre la connexion Home Assistant dès son démarrage ; les commandes ont leur propre file et ne patientent jamais derrière une lecture des états.
+- `launcher/src/QuickLaunch.cs` — l'assistant réseau : il interroge les services, met les images en cache et répond à l'interface. Il capture aussi les touches de la télécommande pour les raccourcis et gère les fichiers d'arrêt des interrupteurs vie privée. Il reste actif 10 minutes et ouvre la connexion Home Assistant dès son démarrage ; les commandes ont leur propre file et ne patientent jamais derrière une lecture des états.
 - Home Assistant pilote lampes, volets, scènes, Apple TV, Plex, Govee et Félix ; l'automatisation du mode cinéma vit dans Home Assistant.
 
 ## Installer et déployer
