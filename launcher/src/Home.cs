@@ -2617,12 +2617,12 @@ public sealed class QuietHome : NUIApplication
    }
    if(page==7){
     if(k=="XF86Back"||k=="Back"||k=="Escape"||k=="XF86Exit"){Home("energy_back");return;}
-    if(k=="Return"||k=="KP_Enter"){RequestEnergy();return;}
+    if((k=="Return"||k=="KP_Enter")&&area!=0&&area!=3){RequestEnergy();return;}
     if(k=="Up"||k=="Down")return;
    }
    if(page==6){
     if(k=="XF86Back"||k=="Back"||k=="Escape"||k=="XF86Exit"){Home("system_back");return;}
-    if(k=="Return"||k=="KP_Enter"){CollectSystemInfo();BuildPage();return;}
+    if((k=="Return"||k=="KP_Enter")&&area!=0&&area!=3){CollectSystemInfo();BuildPage();return;}
     if(k=="Up"||k=="Down")return;
    }
    if(page==5&&editing==""&&(k=="XF86Back"||k=="Back"||k=="Escape"||k=="XF86Exit")){Home("ha_back");return;}
