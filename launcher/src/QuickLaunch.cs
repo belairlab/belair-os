@@ -24,7 +24,7 @@ public sealed class QuickLaunch : NUIApplication {
  sealed class MetroDeparture { public string Destination="",Time=""; public int Minutes; public bool Realtime,AtStop; }
  sealed class MetroSummary { public string Updated="",Source=""; public bool Available; public List<MetroDeparture> Next=new List<MetroDeparture>(); }
  sealed class TrafficSummary { public string Updated="",Header="",Description="",Effect=""; public bool Available,HasAlert; }
- sealed class NewsArticle { public string Title="",Summary="",Url="",Published="",Source="",Image=""; }
+ sealed class NewsArticle { public string Title="",Summary="",Url="",Published="",Source="",Image=""; [System.Text.Json.Serialization.JsonIgnore] public long Sort; }
  sealed class MarketQuote { public string Symbol="",Name=""; public double Price,Previous; public long Time; public List<double> Points=new List<double>(); public List<long> Times=new List<long>(); }
  sealed class NewsSection { public string Name=""; public List<NewsArticle> Items=new List<NewsArticle>(); }
  sealed class NewsSummary { public string Updated=""; public List<NewsSection> Sections=new List<NewsSection>(); }
@@ -1116,16 +1116,19 @@ public sealed class QuickLaunch : NUIApplication {
   c.DefaultRequestHeaders.AcceptLanguage.ParseAdd("fr-FR,fr;q=0.9");
   return c;
  }
- // franceinfo (public broadcaster): free full articles and a photo on every item.
+ // Free, complete articles with a photo on every item: franceinfo and France 3 (public broadcaster), 20 Minutes,
+ // BFM Bourse and The Conversation (researchers' analyses). Sections with two sources are merged by date.
+ static readonly string[] articleHosts={"franceinfo.fr","francetvinfo.fr","20minutes.fr","tradingsat.com","theconversation.com"};
  static NewsSummary FetchNews(){
   var result=new NewsSummary{Updated=DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture)};
   try{
    using(var client=WebClient(9)){
     var tasks=new[]{
-     FetchNewsSection(client,"Paris","France 3 Paris","https://france3-regions.francetvinfo.fr/paris-ile-de-france/rss"),
-     FetchNewsSection(client,"France","franceinfo","https://www.francetvinfo.fr/france.rss"),
-     FetchNewsSection(client,"Monde","franceinfo","https://www.francetvinfo.fr/monde.rss"),
-     FetchNewsSection(client,"Bourse","franceinfo","https://www.francetvinfo.fr/economie/bourse.rss")
+     FetchMerged(client,"Paris",new[]{"France 3 Paris","https://france3-regions.francetvinfo.fr/paris-ile-de-france/rss","20 Minutes","https://www.20minutes.fr/feeds/rss-paris.xml"}),
+     FetchMerged(client,"France",new[]{"franceinfo","https://www.francetvinfo.fr/france.rss","20 Minutes","https://www.20minutes.fr/feeds/rss-societe.xml"}),
+     FetchMerged(client,"Monde",new[]{"franceinfo","https://www.francetvinfo.fr/monde.rss","20 Minutes","https://www.20minutes.fr/feeds/rss-monde.xml"}),
+     FetchNewsSection(client,"Bourse","BFM Bourse","https://www.tradingsat.com/rssbourse.xml"),
+     FetchNewsSection(client,"Analyses","The Conversation","https://theconversation.com/fr/articles.atom")
     };
     Task.WaitAll(tasks);
     result.Sections.AddRange(tasks.Select(task=>task.Result));
@@ -1136,6 +1139,16 @@ public sealed class QuickLaunch : NUIApplication {
    }
   }catch{}
   return result;
+ }
+ // Two feeds in one section: newest first, and each source keeps at least one of the five places.
+ static async Task<NewsSection> FetchMerged(HttpClient client,string name,string[] pairs){
+  var parts=new List<Task<NewsSection>>();
+  for(int i=0;i+1<pairs.Length;i+=2)parts.Add(FetchNewsSection(client,name,pairs[i],pairs[i+1]));
+  var done=await Task.WhenAll(parts);
+  var all=done.SelectMany(p=>p.Items).OrderByDescending(a=>a.Sort).ToList();
+  var pick=all.Take(5).ToList();
+  foreach(var p in done){if(p.Items.Count>0&&!pick.Any(a=>a.Source==p.Items[0].Source)&&pick.Count>0){pick[pick.Count-1]=p.Items.OrderByDescending(a=>a.Sort).First();}}
+  var section=new NewsSection{Name=name};section.Items.AddRange(pick.OrderByDescending(a=>a.Sort));return section;
  }
  static async Task<NewsSection> FetchNewsSection(HttpClient client,string name,string source,string url){
   var section=new NewsSection{Name=name};
@@ -1150,7 +1163,8 @@ public sealed class QuickLaunch : NUIApplication {
      foreach(var node in document.Descendants().Where(element=>element.Name.LocalName=="item"||element.Name.LocalName=="entry")){
       string title=CleanNewsText(ChildValue(node,"title"));
       if(title=="")continue;
-      string summary=CleanNewsText(ChildValue(node,"description","summary","encoded","content"));
+      string rawSummary=ChildValue(node,"description","summary","encoded","content");
+      string summary=CleanNewsText(rawSummary);
       string link=ChildValue(node,"link");
       if(link==""){
        var linkNode=node.Elements().FirstOrDefault(element=>element.Name.LocalName=="link");
@@ -1162,13 +1176,16 @@ public sealed class QuickLaunch : NUIApplication {
        string local=element.Name.LocalName,type=(string)element.Attribute("type")??"";
        if((local=="enclosure"||local=="content"||local=="thumbnail")&&element.Attribute("url")!=null&&(type==""||type.StartsWith("image"))){image=(string)element.Attribute("url");break;}
       }
+      if(image=="")foreach(var element in node.Elements().Where(e=>e.Name.LocalName=="content"||e.Name.LocalName=="encoded"||e.Name.LocalName=="description"||e.Name.LocalName=="summary")){
+       var im=Regex.Match(element.Value??"",@"<img[^>]+src=[""']?(https?://[^""'\s>]+)");if(im.Success){image=WebUtility.HtmlDecode(im.Groups[1].Value);break;}}
       string published=ChildValue(node,"pubDate","published","updated","date");
       DateTimeOffset parsed;
-      if(DateTimeOffset.TryParse(published,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out parsed))published=parsed.ToLocalTime().ToString("dd/MM HH:mm",CultureInfo.GetCultureInfo("fr-FR"));
+      long sort=0;
+      if(DateTimeOffset.TryParse(published,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out parsed)){published=parsed.ToLocalTime().ToString("dd/MM HH:mm",CultureInfo.GetCultureInfo("fr-FR"));sort=parsed.ToUnixTimeSeconds();}
       if(title.Length>165)title=title.Substring(0,162)+"…";
       if(summary.Length>600)summary=summary.Substring(0,597)+"…";
       if(link.Length>500)link="";
-      section.Items.Add(new NewsArticle{Title=title,Summary=summary,Url=link,Published=published,Source=source,Image=image});
+      section.Items.Add(new NewsArticle{Title=title,Summary=summary,Url=link,Published=published,Source=source,Image=image,Sort=sort});
       if(section.Items.Count>=5)break;
      }
     }
@@ -1259,7 +1276,7 @@ public sealed class QuickLaunch : NUIApplication {
  // ---- full article on demand: body paragraphs and subheadings, plus the large photo ----
  static string FetchArticleJson(string url){
   var blocks=new List<string>();string image="";Uri uri;
-  if(Uri.TryCreate(url,UriKind.Absolute,out uri)&&(uri.Scheme=="https"||uri.Scheme=="http")&&(uri.Host.EndsWith("franceinfo.fr")||uri.Host.EndsWith("francetvinfo.fr"))){
+  if(Uri.TryCreate(url,UriKind.Absolute,out uri)&&(uri.Scheme=="https"||uri.Scheme=="http")&&articleHosts.Any(h=>uri.Host==h||uri.Host.EndsWith("."+h))){
    try{using(var client=WebClient(10)){
     string page=client.GetStringAsync(uri).GetAwaiter().GetResult();
     blocks=ExtractArticle(page);
@@ -1289,8 +1306,8 @@ public sealed class QuickLaunch : NUIApplication {
  }
  static List<string> ExtractArticle(string page){
   var blocks=new List<string>();string body=null;
-  foreach(var marker in new[]{"class=\"c-body","itemprop=\"articleBody\"","class=\"article__body"}){body=FindBlock(page,marker);if(body!=null)break;}
-  if(body==null)return blocks;
+  foreach(var marker in new[]{"class=\"c-body","itemprop=\"articleBody\"","class=\"article__body","class=\"article-body"}){body=FindBlock(page,marker);if(body!=null)break;}
+  if(body==null)return JsonLdArticle(page);
   body=Regex.Replace(body,@"<(figure|aside|script|style|button|iframe|noscript)\b.*?</\1>","",RegexOptions.Singleline);
   int total=0;
   foreach(Match match in Regex.Matches(body,@"<(p|h2|h3|li)\b[^>]*>(.*?)</\1>",RegexOptions.Singleline)){
@@ -1301,7 +1318,37 @@ public sealed class QuickLaunch : NUIApplication {
    blocks.Add(kind.StartsWith("h")?"#"+text:kind=="li"?"• "+text:text);
    total+=text.Length;if(total>16000)break;
   }
+  if(blocks.Count<2){var ld=JsonLdArticle(page);if(ld.Count>blocks.Count)return ld;}
   return blocks;
+ }
+ // Most news sites put the whole text in their schema.org data ("articleBody"); split it into readable paragraphs.
+ static List<string> JsonLdArticle(string page){
+  var blocks=new List<string>();string best="";
+  foreach(Match m in Regex.Matches(page,@"<script[^>]+application/ld\+json[^>]*>(.*?)</script>",RegexOptions.Singleline)){
+   try{using(var doc=JsonDocument.Parse(m.Groups[1].Value)){string b=FindArticleBody(doc.RootElement);if(b.Length>best.Length)best=b;}}catch{}
+  }
+  var paras=WebUtility.HtmlDecode(best).Split(new[]{"\n","<br>","<br/>","<br />","</p>"},StringSplitOptions.RemoveEmptyEntries).Select(CleanNewsText).Where(p=>p.Length>1).ToList();
+  best=CleanNewsText(best);if(best.Length<200)return blocks;
+  if(paras.Count<2){
+   paras.Clear();var cur=new System.Text.StringBuilder();
+   foreach(var sentence in Regex.Split(best,@"(?<=[.!?…»])\s+(?=[A-ZÀÂÉÈÊÎÔÛÇ«“""])")){
+    cur.Append(cur.Length>0?" ":"").Append(sentence);
+    if(cur.Length>=420){paras.Add(cur.ToString());cur.Clear();}
+   }
+   if(cur.Length>0)paras.Add(cur.ToString());
+  }
+  int total=0;foreach(var p in paras){blocks.Add(p);total+=p.Length;if(total>16000)break;}
+  return blocks;
+ }
+ static string FindArticleBody(JsonElement e){
+  string best="";
+  if(e.ValueKind==JsonValueKind.Object){
+   foreach(var prop in e.EnumerateObject()){
+    if(prop.Name=="articleBody"&&prop.Value.ValueKind==JsonValueKind.String){string v=prop.Value.GetString()??"";if(v.Length>best.Length)best=v;}
+    else if(prop.Value.ValueKind==JsonValueKind.Object||prop.Value.ValueKind==JsonValueKind.Array){string v=FindArticleBody(prop.Value);if(v.Length>best.Length)best=v;}
+   }
+  }else if(e.ValueKind==JsonValueKind.Array)foreach(var item in e.EnumerateArray()){string v=FindArticleBody(item);if(v.Length>best.Length)best=v;}
+  return best;
  }
  static int ReplyArticle(string json){
   IntPtr c;int r=app_control_create(out c);if(r!=0)return r;

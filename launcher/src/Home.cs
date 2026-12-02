@@ -157,7 +157,7 @@ public sealed class QuietHome : NUIApplication
  bool trafficAvailable,trafficHasAlert;
  string newsUpdated="";
  readonly List<NewsSection> newsSections=new List<NewsSection>();
- readonly string[] newsSectionNames={"Paris","France","Monde","Bourse"};
+ readonly string[] newsSectionNames={"Paris","France","Monde","Bourse","Analyses"};
  readonly List<MarketQuote> marketQuotes=new List<MarketQuote>();
  readonly Dictionary<string,ArticleFull> articleCache=new Dictionary<string,ArticleFull>();
  DateTime lastMarketsRequest=DateTime.MinValue,articlePendingAt=DateTime.MinValue;string articlePending="";
@@ -2096,7 +2096,7 @@ public sealed class QuietHome : NUIApplication
   var card=Panel(x+w/2,y+h/2,w,h,GlassFill(),30);card.PivotPoint=new Position(.5f,.5f,.5f);card.PositionUsesPivotPoint=true;
   newsTopTitle=Label(NewsButtonText(),18,0,w-36,h,20,ink,"Semibold");newsTopTitle.HorizontalAlignment=HorizontalAlignment.Center;card.Add(newsTopTitle);
   newsButtonSlotIndex=slots.Count;
-  slots.Add(new Slot{Card=card,Label=newsTopTitle,Name="Actualités",Action="news",Description="Paris · France · Monde · Bourse",Row=-1,X=x,Y=y,W=w,H=h});
+  slots.Add(new Slot{Card=card,Label=newsTopTitle,Name="Actualités",Action="news",Description="Paris · France · Monde · Bourse · Analyses",Row=-1,X=x,Y=y,W=w,H=h});
  }
  string NewsButtonText()
  {
