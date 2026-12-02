@@ -962,7 +962,7 @@ public sealed class QuietHome : NUIApplication
      sysIp=ua.Address.ToString();sysIface=ni.Name+((ni.NetworkInterfaceType==System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211||ni.Name.StartsWith("wl"))?" · Wi-Fi":ni.NetworkInterfaceType==System.Net.NetworkInformation.NetworkInterfaceType.Ethernet?" · Ethernet":"");
      var mac=ni.GetPhysicalAddress().GetAddressBytes();if(mac.Length>0){var sb=new System.Text.StringBuilder();for(int i=0;i<mac.Length;i++){if(i>0)sb.Append(':');sb.Append(mac[i].ToString("X2"));}sysMac=sb.ToString();}
      return;}}}catch{}
-  if(sysIp=="—")try{using(var s=new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,System.Net.Sockets.SocketType.Dgram,System.Net.Sockets.ProtocolType.Udp)){s.Connect("192.168.1.1",65530);sysIp=((System.Net.IPEndPoint)s.LocalEndPoint).Address.ToString();}}catch{}
+  if(sysIp=="—")try{using(var s=new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,System.Net.Sockets.SocketType.Dgram,System.Net.Sockets.ProtocolType.Udp)){s.Connect("8.8.8.8",65530);sysIp=((System.Net.IPEndPoint)s.LocalEndPoint).Address.ToString();}}catch{}
  }
  void CollectPartitions()
  {
