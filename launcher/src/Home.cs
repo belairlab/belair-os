@@ -2472,7 +2472,7 @@ public sealed class QuietHome : NUIApplication
    slots[7].Label.Text="Connexions";
    slots[8].Label.Text="Samsung";
    slots[9].Label.Text="Associer";
-   slots[10].Label.Text=prefTheme=="dark"?"Sombre":prefTheme=="light"?"Clair":"Automatique";
+   slots[10].Label.Text=prefTheme=="dark"?"Sombre":prefTheme=="light"?"Clair":"Auto";
    slots[11].Label.Text=accentNames[prefAccent];
    slots[12].Label.Text=wallNames[prefWall];
    slots[13].Label.Text=prefBrief?"Activé":"Désactivé";
@@ -2916,7 +2916,7 @@ public sealed class QuietHome : NUIApplication
   configValues.Clear();configStatus.Clear();configTracks.Clear();configKnobs.Clear();configRowY.Clear();
   configDim=Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=new Color(0,0,0,dark?.45f:.25f)});
   int pw=1160,ph=1000,px=1920-40-pw,py=40;
-  var sheet=Panel(configSlideIn?1920:px,py,pw,ph,dark?new Color(.10f,.11f,.15f,.88f):new Color(.99f,.98f,.96f,.90f),44);sheet.BorderlineWidth=1;sheet.BorderlineColor=GlassEdge();sheet.BoxShadow=new Shadow(80f,new Color(0,0,0,.35f),new Vector2(0,30));
+  var sheet=Panel(configSlideIn?1920:px,py,pw,ph,dark?new Color(.10f,.11f,.15f,.97f):new Color(.99f,.98f,.96f,.98f),44);sheet.BorderlineWidth=1;sheet.BorderlineColor=GlassEdge();sheet.BoxShadow=new Shadow(80f,new Color(0,0,0,.35f),new Vector2(0,30));
   configSheet=sheet;AddGlass(sheet,pw,ph,44);
   sheet.Add(Label("Configuration",56,40,800,56,44,ink,"Display"));
   sheet.Add(Label(configNote!=""?configNote:"Les choix s’appliquent tout de suite et restent après un redémarrage.",58,100,pw-116,32,20,configNote!=""?accent:muted,"Medium"));
@@ -3030,9 +3030,9 @@ public sealed class QuietHome : NUIApplication
  {
   try{
    string dir=System.IO.Path.Combine(Current.DirectoryInfo.Data,"glass");Directory.CreateDirectory(dir);
-   string file=System.IO.Path.Combine(dir,"g2-"+w+"x"+h+"-"+r+(dark?"d":"l")+".svg");
+   string file=System.IO.Path.Combine(dir,"g3-"+w+"x"+h+"-"+r+(dark?"d":"l")+".svg");
    if(!File.Exists(file)){
-    string top=dark?".16":".60",rim=dark?".42":".95",rimMid=dark?".08":".35",rimEnd=dark?".22":".55";float rr=Math.Max(0,r-.75f);
+    string top=dark?".05":".22",rim=dark?".18":".45",rimMid=dark?".03":".12",rimEnd=dark?".08":".20";float rr=Math.Max(0,r-.75f);
     File.WriteAllText(file,"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""+w+"\" height=\""+h+"\" viewBox=\"0 0 "+w+" "+h+"\"><defs>"
      +"<linearGradient id=\"t\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\""+top+"\"/><stop offset=\".45\" stop-color=\"#fff\" stop-opacity=\"0\"/></linearGradient>"
      +"<linearGradient id=\"e\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\""+rim+"\"/><stop offset=\".5\" stop-color=\"#fff\" stop-opacity=\""+rimMid+"\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\""+rimEnd+"\"/></linearGradient></defs>"
