@@ -3113,7 +3113,8 @@ public sealed class QuietHome : NUIApplication
   {"ambient",new[]{"Écran de veille","moon"}},{"mute",new[]{"Son","speaker"}},{"volume",new[]{"Volume","speaker"}},{"brightness",new[]{"Luminosité","sun"}},
   {"game",new[]{"Mode Jeu","gamepad"}},{"picture",new[]{"Mode d’image","picture"}},{"sleep",new[]{"Minuterie","timer"}},{"theme",new[]{"Thème","theme"}},
   {"backlight",new[]{"Rétroéclairage","bulb"}},{"config",new[]{"Configuration","remote"}},{"settings",new[]{"Réglages","sliders"}},{"system",new[]{"Système","info"}},{"tvsettings",new[]{"Paramètres TV","gear"}},{"network",new[]{"Réseau","wifi"}}};
- Color CcTileBg(bool on){return on?accent:dark?new Color(1,1,1,.08f):new Color(0,0,0,.055f);}
+ Color CcTileBg(bool on){return on?new Color(accent.R,accent.G,accent.B,.92f):dark?new Color(1,1,1,.08f):new Color(1,1,1,.50f);}
+ Color CcTileFocus(){return dark?new Color(1,1,1,.26f):new Color(1,1,1,.96f);}
  bool CcOn(string id){return id=="mute"?currentMute==1:id=="game"?SettingValue("game-mode")=="1":id=="sleep"?SettingValue("sleeptimer")!=""&&SettingValue("sleeptimer")!="0":id=="backlight"?LampStateText(backlightId).StartsWith("Allum"):false;}
  string CcValue(string id)
  {
@@ -3151,12 +3152,12 @@ public sealed class QuietHome : NUIApplication
  void BuildControlCenter()
  {
   ccTiles.Clear();
-  ccDim=Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=new Color(0,0,0,dark?.40f:.22f)});
+  ccDim=Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=new Color(0,0,0,dark?.26f:.12f)});
   int pw=600,ph=1040,px=1920-28-pw,py=20,pad=36,inner=pw-2*pad,gap=12;
-  var sheet=Panel(ccSlideIn?1920:px,py,pw,ph,dark?new Color(.10f,.11f,.15f,.98f):new Color(.985f,.98f,.97f,.98f),46);
-  sheet.BorderlineWidth=1;sheet.BorderlineColor=GlassEdge();sheet.BoxShadow=new Shadow(80f,new Color(0,0,0,.35f),new Vector2(0,30));ccSheet=sheet;AddGlass(sheet,pw,ph,46);
+  var sheet=Panel(ccSlideIn?1920:px,py,pw,ph,dark?new Color(.08f,.09f,.13f,.66f):new Color(.97f,.97f,.98f,.62f),48);
+  LiquidGlass(sheet,46f);sheet.BoxShadow=new Shadow(90f,new Color(0,0,0,dark?.45f:.22f),new Vector2(0,34));ccSheet=sheet;AddGlassStrong(sheet,pw,ph,48);
   var now=DateTime.Now;
-  sheet.Add(Label(now.ToString("HH:mm"),pad,26,300,76,64,ink,"Display"));
+  sheet.Add(Label(now.ToString("HH:mm"),pad,22,320,80,70,ink,"Display"));
   sheet.Add(Label(char.ToUpper(frDays[(int)now.DayOfWeek][0])+frDays[(int)now.DayOfWeek].Substring(1)+" "+now.Day+" "+frMonths[now.Month-1],pad,104,inner,30,21,muted,"Medium"));
   var brand=Label("BelAir OS",pad,48,inner,30,19,muted,"Semibold");brand.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(brand);
   int y=146;
@@ -3164,7 +3165,7 @@ public sealed class QuietHome : NUIApplication
    var ids=ccLayout[r];bool slider=ids.Length==1,compact=r==ccLayout.Length-1;int h=slider?84:compact?76:100,w=slider?inner:(inner-gap)/2;
    for(int c=0;c<ids.Length;c++){
     string id=ids[c];var info=ccInfo[id];int x=pad+c*(w+gap);bool on=CcOn(id);
-    var card=new View{Size2D=new Size2D(w,h),BackgroundColor=CcTileBg(on),CornerRadius=new Vector4(28,28,28,28),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(x+w/2f,y+h/2f,0)};sheet.Add(card);
+    var card=new View{Size2D=new Size2D(w,h),BackgroundColor=CcTileBg(on),CornerRadius=new Vector4(28,28,28,28),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(x+w/2f,y+h/2f,0)};sheet.Add(card);AddGlass(card,w,h,28);
     var t=new CcTile{Id=id,Title=info[0],Row=r,Col=c,X=x,Y=y,W=w,H=h,Card=card,Slider=slider};
     var fg=on?white:ink;
     bool row1=slider||compact;
@@ -3172,7 +3173,7 @@ public sealed class QuietHome : NUIApplication
     card.Add(Label(info[0],row1?64:22,row1?(compact?10:12):50,w-(row1?(compact?84:150):40),32,20,fg,"Semibold"));
     if(slider){
      t.Value=Label(CcValue(id),w-120,14,98,32,20,muted,"Semibold");t.Value.HorizontalAlignment=HorizontalAlignment.End;card.Add(t.Value);
-     var track=new View{Position2D=new Position2D(22,54),Size2D=new Size2D(w-44,14),CornerRadius=new Vector4(7,7,7,7),BackgroundColor=dark?new Color(1,1,1,.14f):new Color(0,0,0,.10f)};card.Add(track);
+     var track=new View{Position2D=new Position2D(22,54),Size2D=new Size2D(w-44,14),CornerRadius=new Vector4(7,7,7,7),BackgroundColor=dark?new Color(1,1,1,.16f):new Color(0,0,0,.09f),BorderlineWidth=1,BorderlineColor=new Color(1,1,1,dark?.18f:.7f)};card.Add(track);
      t.Fill=new View{Size2D=new Size2D(Math.Max(14,(int)((w-44)*CcLevel(id))),14),CornerRadius=new Vector4(7,7,7,7),BackgroundColor=accent};track.Add(t.Fill);
     }else{
      t.Value=compact?Label(CcValue(id),64,40,w-84,24,16,muted,"Medium"):Label(CcValue(id),22,74,w-40,24,17,on?new Color(1,1,1,.85f):muted,"Medium");card.Add(t.Value);
@@ -3190,13 +3191,14 @@ public sealed class QuietHome : NUIApplication
   var a=animate?new Animation(260):null;
   for(int i=0;i<ccTiles.Count;i++){
    var t=ccTiles[i];bool f=i==ccSel;float sc=f?(t.Slider?1.03f:1.06f):1f;
-   bool on=!t.Slider&&CcOn(t.Id);t.Card.BackgroundColor=f&&!on?(dark?new Color(1,1,1,.18f):new Color(1,1,1,1)):CcTileBg(on);
-   t.Card.BorderlineWidth=f&&dark?2:0;t.Card.BorderlineColor=new Color(1,1,1,.9f);
+   bool on=!t.Slider&&CcOn(t.Id);t.Card.BackgroundColor=f&&!on?CcTileFocus():CcTileBg(on);
+   t.Card.BorderlineWidth=0;
    t.Card.BoxShadow=f?new Shadow(40f,new Color(0,0,0,dark?.5f:.16f),new Vector2(0,16)):new Shadow(0f,new Color(0,0,0,0),new Vector2(0,0));
    if(f)t.Card.RaiseToTop();
    if(animate&&(i==ccSel||i==previous))a.AnimateTo(t.Card,"Scale",new Vector3(sc,sc,1),f?springOut:easeOut);else t.Card.Scale=new Vector3(sc,sc,1);
   }
   a?.Play();
+  if(animate&&ccSel>=0&&ccSel<ccTiles.Count&&ccSel!=previous){var ft=ccTiles[ccSel];SheenOn(ft.Card,ft.W,ft.H);}
  }
  void CcRefresh(bool animate=true)
  {
@@ -3204,7 +3206,7 @@ public sealed class QuietHome : NUIApplication
   foreach(var t in ccTiles){
    if(t.Value!=null)t.Value.Text=CcValue(t.Id);
    if(t.Fill!=null){float w=Math.Max(14,(t.W-44)*CcLevel(t.Id));if(animate){var a=new Animation(140);a.AnimateTo(t.Fill,"SizeWidth",w,easeOut);a.Play();}else t.Fill.SizeWidth=w;}
-   else{bool on=CcOn(t.Id);t.Card.BackgroundColor=t==ccTiles[ccSel]&&!on?(dark?new Color(1,1,1,.18f):new Color(1,1,1,1)):CcTileBg(on);}
+   else{bool on=CcOn(t.Id);t.Card.BackgroundColor=t==ccTiles[ccSel]&&!on?CcTileFocus():CcTileBg(on);}
   }
  }
  void HandleCcKey(string k)
@@ -3259,6 +3261,28 @@ public sealed class QuietHome : NUIApplication
    return file;
   }catch{return "";}
  }
+ string GlassStrongFile(int w,int h,int r)
+ {
+  try{
+   string dir=System.IO.Path.Combine(Current.DirectoryInfo.Data,"glass");Directory.CreateDirectory(dir);
+   string file=System.IO.Path.Combine(dir,"gs2-"+w+"x"+h+"-"+r+(dark?"d":"l")+".svg");
+   if(!File.Exists(file)){
+    string top=dark?".12":".45",rim=dark?".38":".80",rimMid=dark?".05":".25",rimEnd=dark?".16":".45",low=dark?".04":".15";float rr=Math.Max(0,r-1f);
+    string W=(w-2).ToString(CultureInfo.InvariantCulture),H=(h-2).ToString(CultureInfo.InvariantCulture);
+    File.WriteAllText(file,"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""+w+"\" height=\""+h+"\" viewBox=\"0 0 "+w+" "+h+"\"><defs>"
+     +"<linearGradient id=\"t\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\""+top+"\"/><stop offset=\".38\" stop-color=\"#fff\" stop-opacity=\"0\"/><stop offset=\".85\" stop-color=\"#fff\" stop-opacity=\"0\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\""+low+"\"/></linearGradient>"
+     +"<linearGradient id=\"e\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\""+rim+"\"/><stop offset=\".45\" stop-color=\"#fff\" stop-opacity=\""+rimMid+"\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\""+rimEnd+"\"/></linearGradient></defs>"
+     +"<rect width=\""+w+"\" height=\""+h+"\" rx=\""+r+"\" fill=\"url(#t)\"/>"
+     +"<rect x=\"1\" y=\"1\" width=\""+W+"\" height=\""+H+"\" rx=\""+rr.ToString(CultureInfo.InvariantCulture)+"\" fill=\"none\" stroke=\"url(#e)\" stroke-width=\"2\"/></svg>");
+   }
+   return file;
+  }catch{return "";}
+ }
+ void AddGlassStrong(View v,int w,int h,int r)
+ {
+  string f=GlassStrongFile(w,h,r);if(f=="")return;
+  var hl=new ImageView{ResourceUrl=f,Size2D=new Size2D(w,h)};v.Add(hl);hl.LowerToBottom();
+ }
  void AddGlass(View v,int w,int h,int r)
  {
   string f=GlassFile(w,h,r);if(f=="")return;
@@ -3286,16 +3310,17 @@ public sealed class QuietHome : NUIApplication
    return file;
   }catch{return "";}
  }
- void Sheen(Slot s)
+ void Sheen(Slot s){SheenOn(s.Card,s.W,s.H);}
+ void SheenOn(View card,int W,int H)
  {
   try{
-   string f=SheenFile();if(f==""||s.W<60||s.H<40)return;
-   var cr=s.Card.CornerRadius;
-   var host=new View{Size2D=new Size2D(s.W,s.H),CornerRadius=cr,ClippingMode=ClippingModeType.ClipChildren};
-   int bw=Math.Max(90,Math.Min(260,s.W/3)),bh=s.H+80;
+   string f=SheenFile();if(f==""||W<60||H<40)return;
+   var cr=card.CornerRadius;
+   var host=new View{Size2D=new Size2D(W,H),CornerRadius=cr,ClippingMode=ClippingModeType.ClipChildren};
+   int bw=Math.Max(90,Math.Min(260,W/3)),bh=H+80;
    var band=new ImageView{ResourceUrl=f,Size2D=new Size2D(bw,bh),FittingMode=FittingModeType.ScaleToFill,Position2D=new Position2D(-bw-20,-40),Opacity=dark?.5f:.75f};
-   host.Add(band);s.Card.Add(host);
-   var a=new Animation(Math.Min(950,520+s.W/2));a.AnimateTo(band,"PositionX",(float)(s.W+20),easeInOut);
+   host.Add(band);card.Add(host);
+   var a=new Animation(Math.Min(950,520+W/2));a.AnimateTo(band,"PositionX",(float)(W+20),easeInOut);
    a.Finished+=(o,e)=>{try{host.Unparent();host.Dispose();}catch{}};a.Play();
   }catch{}
  }
