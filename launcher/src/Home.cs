@@ -2509,7 +2509,7 @@ public sealed class QuietHome : NUIApplication
   for(int i=0;i<slots.Count;i++){
    var s=slots[i];bool newsControl=s.Action.StartsWith("news_category:")||s.Action.StartsWith("news_item:")||s.Action.StartsWith("quote:");
    // PIN pad: focus is shown only on its starting key (1), so you know where you are but nobody can follow the code.
-   bool f=factDetailOpen?false:page==11&&!findUnlocked?selected==i&&slots[i].Action=="pin:1":page==3?area==3&&selected==i:newsMenuOpen?newsControl&&area!=9&&!quoteDetailOpen&&selected==i:area!=0&&area!=9&&selected==i;
+   bool f=ccOpen||configOpen?false:factDetailOpen?false:page==11&&!findUnlocked?selected==i&&slots[i].Action=="pin:1":page==3?area==3&&selected==i:newsMenuOpen?newsControl&&area!=9&&!quoteDetailOpen&&selected==i:area!=0&&area!=9&&selected==i;
    float scale=f?(page==8||page==9||page==10||page==11?(s.H>120?1.06f:1.05f):page==2&&s.Row==2?1.04f:page==5&&s.Action.StartsWith("ha_lamp:")?1.08f:page==5||page==4?1.05f:s.Action=="news"?1.035f:newsControl?(s.Action.StartsWith("news_category:")?1.06f:s.Action=="news_item:0"&&s.W>1000?1.025f:1.035f):page==1&&s.Row>=0?1.055f:page==2&&s.Row>=0?1.035f:s.Row==0?1.05f:s.Row==1?(page==0?1.1f:1.03f):s.Row==-2?(page==0?1.07f:1.025f):s.Row==-1?1.18f:1):1;
    // focus = lift (scale + soft shadow) and a thin light edge, never a thick coloured outline
    bool edgeAtRest=page==1&&s.Row>=0||s.Row==0&&page==0||s.Row==-1;
