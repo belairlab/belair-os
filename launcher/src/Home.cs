@@ -55,11 +55,11 @@ public sealed class QuietHome : NUIApplication
  TextLabel clock, weatherPlace, weatherTemperature, weatherCondition, weatherRange, notice, detail;
  TextLabel metroStatus, metroNationTime, metroEtoileTime;
  TextLabel[] tabs;
- static readonly string[] tabNav={"Accueil","Applis","Plex","Maison","Félix","Vélos","Localiser","Énergie","Système","Réglages"};
- static readonly int[] tabPage={0,1,8,5,9,10,11,7,6,2};
+ static readonly string[] tabNav={"Accueil","Applis","Plex","Maison","Félix","Vélos","Localiser","Énergie"};
+ static readonly int[] tabPage={0,1,8,5,9,10,11,7};
  static readonly int[] tabWidth={146,120,96,140,104,116,150,150,158,170};
  // tab pill widths for the glass tab bar (22 px labels)
- static readonly int[] tabPillW={126,110,86,122,98,100,136,124,132,134};
+ static readonly int[] tabPillW={126,110,86,122,98,100,136,124};
  static readonly string[] haSceneId={"scene.bonjour","scene.bonne_nuit","scene.film","scene.pause"};
  static readonly string[] haSceneName={"Bonjour","Bonne nuit","Film","Pause"};
  static readonly string[] haSceneIcon={"bonjour","bonnenuit","film","pause"};
@@ -270,6 +270,7 @@ public sealed class QuietHome : NUIApplication
   else if(requested=="show:infos"){page=0;homeShelf=1;area=4;selected=0;BuildPage();var r=Row(-2);if(r.Count>0)selected=r[0];UpdateFocus(false);}
   else if(requested=="show:herodemo"){page=0;area=1;selected=0;CloseOverlays();heroDemo=true;if(plexItems.Count==0)RequestExtra(true,true,false);else ApplyHeroDemo();}
   else if(requested!=null&&requested.StartsWith("show:pref:")){var pp=requested.Substring(10).Split(':');int pv;if(pp.Length==2&&int.TryParse(pp[1],out pv)){if(pp[0]=="wall")SetWall(Math.Min(rotateIndex,pv));else if(pp[0]=="accent")prefAccent=Math.Max(0,Math.Min(accentNames.Length-1,pv));SavePrefs();ApplyTheme();BuildPage();}}
+  else if(requested=="show:cc"){CloseOverlays();OpenControlCenter();}
   else if(requested=="show:config"){page=2;area=1;CloseOverlays();OpenConfig();}
   else if(requested=="show:picker"){if(configOpen&&configRow<remapKeys.Length&&!pickerOpen)OpenPicker();}
   else if(requested!=null&&requested.StartsWith("show:config:")){int cr;if(configOpen&&int.TryParse(requested.Substring(12),out cr)){configRow=Math.Max(0,Math.Min(ConfigRows()-1,cr));MoveConfigFocus(true);}}
@@ -313,8 +314,8 @@ public sealed class QuietHome : NUIApplication
    string st,res;e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy_state",out st);if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_config_result",out res))res=null;string ap;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_atv_apps",out ap))ap=null;ReceiveConfig(st,res,ap);
   }else Home("home_request");
  }
- protected override void OnPause(){base.OnPause();isPaused=true;appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");}
- void CloseOverlays(){appearOpen=false;newsMenuOpen=false;newsDetailOpen=false;quoteDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;lineDetailOpen=false;coverPopupOpen=false;lightOpen=false;catalogOpen=false;pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;editing="";}
+ protected override void OnPause(){base.OnPause();isPaused=true;appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");}
+ void CloseOverlays(){appearOpen=false;newsMenuOpen=false;newsDetailOpen=false;quoteDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;lineDetailOpen=false;coverPopupOpen=false;lightOpen=false;catalogOpen=false;pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;editing="";}
  void Home(string activity){clockTimer?.Start();RefreshSource();if(tabs!=null){bool unchanged=page==0&&area==1&&editing==""&&selected==SourceIndex()&&!newsMenuOpen&&!factDetailOpen&&!lightOpen&&!coverPopupOpen&&!pictureOpen&&!cleanOpen;page=0;area=1;CloseOverlays();selectedForecastHour=-1;selectedForecastDay=-1;selected=SourceIndex();if(!unchanged)BuildPage();RequestDue();MaybeBrief();WriteState(activity);}}
  void OpenSettings(string activity){clockTimer?.Start();page=2;area=1;selected=0;editing="";newsMenuOpen=false;newsDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;selectedForecastHour=-1;selectedForecastDay=-1;BuildPage();WriteState(activity);}
  void RefreshSource(){try{int n;if(vconf_get_int("memory/system/source_type",out n)==0&&n==13)lastSource=n;}catch{}}
@@ -749,7 +750,7 @@ public sealed class QuietHome : NUIApplication
   var dord=new List<int>();for(int i=0;i<dk.Length;i++)dord.Add(i);dord.Sort((x,y)=>{int ux=Use(UsageKey(dk[x][1])),uy=Use(UsageKey(dk[y][1]));return ux!=uy?uy-ux:x-y;});
   if(homeShelf==0)for(int i=0;i<dord.Count;i++)Dock(dk[dord[i]][0],dk[dord[i]][1],dk[dord[i]][2],i,dk.Length);
   }
-  if(!((page==5||page==0)&&lightOpen)&&!(page==5&&coverPopupOpen)&&!(page==2&&appearOpen)&&!(page==2&&configOpen)){Toolbar("Écran de veille","ambient","moon",0);Toolbar("Applis","page:1","apps",1);Toolbar("Accueil","page:0","hdmi",2);Toolbar("Réglages","page:2","settings",3);}
+  if(!((page==5||page==0)&&lightOpen)&&!(page==5&&coverPopupOpen)&&!(page==2&&appearOpen)&&!(page==2&&configOpen)){Toolbar("Écran de veille","ambient","moon",0);Toolbar("Applis","page:1","apps",1);Toolbar("Accueil","page:0","hdmi",2);Toolbar("Centre de contrôle","cc","settings",3);}
   if(page==0){NewsDropdownButton();WorldClock();if(lightOpen){BuildLightPopup();if(catalogOpen)BuildSceneCatalog();}}
   toolbarHint=Text("",1530,170,310,45,24,ink);toolbarHint.HorizontalAlignment=HorizontalAlignment.End;
   detail=Text("",80,1030,1320,35,20,muted);
@@ -763,6 +764,7 @@ public sealed class QuietHome : NUIApplication
   if(page==10&&mapSel>=0)ApplyMapMode();
   if(page!=11&&findUnlocked){findUnlocked=false;pinEntry="";findFocus="";findZoom=-1;panWx=0;panWy=0;findPan=false;}
   ApplyGlass();PageVeil();
+  if(ccOpen)BuildControlCenter();
   buildMilliseconds=stopwatch.ElapsedMilliseconds;WriteState("page_ready");
  }
  void BuildForecast()
@@ -1515,6 +1517,16 @@ public sealed class QuietHome : NUIApplication
  // ---- BelAir OS 2 icons: small stroke drawings written once as SVG in Home's data folder ----
  static readonly Dictionary<string,string> iconPaths=new Dictionary<string,string>{
   {"sun","<circle cx='12' cy='12' r='4.5' fill='none' stroke='C' stroke-width='1.9'/><path d='M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4' stroke='C' stroke-width='1.9' stroke-linecap='round'/>"},
+  {"speaker","<path d='M4 9.5h3.5L12 5.5v13l-4.5-4H4z' fill='C'/><path d='M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11' fill='none' stroke='C' stroke-width='1.9' stroke-linecap='round'/>"},
+  {"gamepad","<path d='M7.5 8h9a4.5 4.5 0 0 1 4.3 5.8l-1 3.3a2 2 0 0 1-3.4.8L14.6 16H9.4l-1.8 1.9a2 2 0 0 1-3.4-.8l-1-3.3A4.5 4.5 0 0 1 7.5 8z' fill='none' stroke='C' stroke-width='1.8' stroke-linejoin='round'/><path d='M8.5 10.5v3M7 12h3' stroke='C' stroke-width='1.8' stroke-linecap='round'/><circle cx='15.5' cy='11' r='1.1' fill='C'/><circle cx='17' cy='13.2' r='1.1' fill='C'/>"},
+  {"picture","<rect x='3' y='5' width='18' height='14' rx='2.5' fill='none' stroke='C' stroke-width='1.9'/><path d='M6 16l4-4.5 3 3 2-2 3 3.5' fill='none' stroke='C' stroke-width='1.8' stroke-linejoin='round'/><circle cx='15.5' cy='9' r='1.4' fill='C'/>"},
+  {"timer","<circle cx='12' cy='13' r='7.5' fill='none' stroke='C' stroke-width='1.9'/><path d='M12 9v4.2l2.6 1.6M9.5 3h5' stroke='C' stroke-width='1.9' stroke-linecap='round'/>"},
+  {"theme","<circle cx='12' cy='12' r='8' fill='none' stroke='C' stroke-width='1.9'/><path d='M12 4a8 8 0 0 1 0 16z' fill='C'/>"},
+  {"remote","<rect x='8' y='2.5' width='8' height='19' rx='3.5' fill='none' stroke='C' stroke-width='1.9'/><circle cx='12' cy='8' r='1.8' fill='C'/><path d='M10.5 13h3M10.5 16h3' stroke='C' stroke-width='1.6' stroke-linecap='round'/>"},
+  {"sliders","<path d='M4 7h9M17 7h3M4 17h3M11 17h9' stroke='C' stroke-width='1.9' stroke-linecap='round'/><circle cx='15' cy='7' r='2.2' fill='none' stroke='C' stroke-width='1.9'/><circle cx='9' cy='17' r='2.2' fill='none' stroke='C' stroke-width='1.9'/>"},
+  {"info","<circle cx='12' cy='12' r='8.5' fill='none' stroke='C' stroke-width='1.9'/><path d='M12 11v5.5' stroke='C' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.8' r='1.3' fill='C'/>"},
+  {"gear","<circle cx='12' cy='12' r='3.2' fill='none' stroke='C' stroke-width='1.9'/><path d='M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7' stroke='C' stroke-width='1.9' stroke-linecap='round'/>"},
+  {"wifi","<path d='M3 9.5a13 13 0 0 1 18 0M6 12.8a8.5 8.5 0 0 1 12 0M9 16a4 4 0 0 1 6 0' fill='none' stroke='C' stroke-width='1.9' stroke-linecap='round'/><circle cx='12' cy='19' r='1.4' fill='C'/>"},
   {"moon","<path d='M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z' fill='none' stroke='C' stroke-width='1.9' stroke-linejoin='round'/>"},
   {"play","<path d='M8 5v14l11-7z' fill='C'/>"},
   {"pause","<rect x='6' y='5' width='4' height='14' rx='1.2' fill='C'/><rect x='14' y='5' width='4' height='14' rx='1.2' fill='C'/>"},
@@ -2101,59 +2113,119 @@ public sealed class QuietHome : NUIApplication
   DateTime updated;
   return DateTime.TryParse(newsUpdated,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out updated)?"Mis à jour à "+updated.ToLocalTime().ToString("HH:mm"):"En attente du flux d’actualités";
  }
+ // ---- Actualités: a full-screen edition in the spirit of Apple News. The lead story fills the left with its picture
+ // and headline over a scrim, the next headlines stand beside it, sections are capsules in the accent colour and
+ // times read "il y a 2 h". Light or dark with the theme. ----
+ bool newsAnimIn,newsTabAnim;int newsFlip;
+ Color NewsBg(){return dark?new Color(.055f,.063f,.09f,1):new Color(.957f,.957f,.968f,1);}
+ Color NewsCard(){return dark?new Color(1,1,1,.075f):new Color(1,1,1,1);}
+ Color NewsLine(){return dark?new Color(1,1,1,.10f):new Color(0,0,0,.08f);}
+ string NewsScrim(int w,int h)
+ {
+  try{
+   string file=System.IO.Path.Combine(Current.DirectoryInfo.Data,"news-scrim-"+w+"x"+h+".svg");
+   if(!File.Exists(file))File.WriteAllText(file,"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""+w+"\" height=\""+h+"\" viewBox=\"0 0 "+w+" "+h+"\"><defs><linearGradient id=\"s\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\".30\" stop-color=\"#000\" stop-opacity=\"0\"/><stop offset=\".62\" stop-color=\"#000\" stop-opacity=\".45\"/><stop offset=\"1\" stop-color=\"#000\" stop-opacity=\".88\"/></linearGradient></defs><rect width=\""+w+"\" height=\""+h+"\" fill=\"url(#s)\"/></svg>");
+   return file;
+  }catch{return "";}
+ }
+ // "01/12 15:09" (day/month, the year implied) → "il y a 2 h", "hier, 15:09" or "1 déc."
+ static string RelTime(string published)
+ {
+  DateTime t;
+  if(!DateTime.TryParseExact(published,"dd/MM HH:mm",CultureInfo.InvariantCulture,DateTimeStyles.None,out t))return published;
+  var now=DateTime.Now;t=new DateTime(now.Year,t.Month,t.Day,t.Hour,t.Minute,0);if(t>now.AddHours(2))t=t.AddYears(-1);
+  var d=now-t;
+  if(d.TotalMinutes<1)return "à l’instant";
+  if(d.TotalMinutes<60)return "il y a "+(int)d.TotalMinutes+" min";
+  if(t.Date==now.Date)return "il y a "+(int)d.TotalHours+" h";
+  if(t.Date==now.Date.AddDays(-1))return "hier, "+t.ToString("HH:mm");
+  return t.Day+" "+frMonthShort[t.Month-1];
+ }
+ string NewsByline(NewsArticle a){string r=RelTime(a.Published);return a.Source+(r==""?"":" · "+r);}
+ View NewsRoot(){var root=Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=NewsBg()});if(newsAnimIn){newsAnimIn=false;root.Opacity=0;var a=new Animation(260);a.AnimateTo(root,"Opacity",1f,easeOut);a.Play();}return root;}
  void BuildNewsDropdown()
  {
-  Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=new Color(.05f,.07f,.12f,.52f)});
-  int x=498,y=150,w=924,h=747;
-  var panel=Panel(x,y,w,h,Sf(.99f,.99f,1,1),28);
-  panel.Add(Label("À la une",28,18,440,44,31,ink,"Display"));
-  panel.Add(Label(NewsUpdatedText()+" · 5 titres par rubrique",28,63,868,28,17,muted,"Medium"));
+  var root=NewsRoot();
+  var now=DateTime.Now;
+  root.Add(Label("Actualités",96,52,900,72,58,ink,"Display"));
+  var date=Label(char.ToUpper(frDays[(int)now.DayOfWeek][0])+frDays[(int)now.DayOfWeek].Substring(1)+" "+now.Day+" "+frMonths[now.Month-1],1024,58,800,34,24,ink,"Semibold");date.HorizontalAlignment=HorizontalAlignment.End;root.Add(date);
+  var upd=Label(NewsUpdatedText(),1024,94,800,28,18,muted,"Medium");upd.HorizontalAlignment=HorizontalAlignment.End;root.Add(upd);
   newsCategorySlotStart=slots.Count;
-  int categoryWidth=207,categoryGap=14;
+  int tabX=96;
   for(int i=0;i<newsSectionNames.Length;i++){
-   int categoryX=24+i*(categoryWidth+categoryGap);
-   var category=new View{Position2D=new Position2D(categoryX,102),Size2D=new Size2D(categoryWidth,53),BackgroundColor=i==newsCategoryIndex?new Color(.15f,.24f,.48f,1):Sf(.93f,.94f,.97f,1),CornerRadius=new Vector4(16,16,16,16)};
-   category.PivotPoint=new Position(.5f,.5f,.5f);category.PositionUsesPivotPoint=true;
-   Add(category);
-   var label=Label(newsSectionNames[i].ToUpperInvariant(),10,0,categoryWidth-20,53,18,i==newsCategoryIndex?white:ink,"Semibold");label.HorizontalAlignment=HorizontalAlignment.Center;category.Add(label);
-   slots.Add(new Slot{Card=category,Label=label,Name=newsSectionNames[i],Action="news_category:"+i,Description=newsSectionNames[i],Row=-4,X=x+categoryX,Y=y+102,W=categoryWidth,H=53});
+   bool act=i==newsCategoryIndex;int tw=36+newsSectionNames[i].Length*15+24;
+   var tab=new View{Size2D=new Size2D(tw,56),BackgroundColor=act?accent:Sf(.90f,.90f,.92f,1),CornerRadius=new Vector4(28,28,28,28),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(tabX+tw/2f,150+28,0)};
+   Add(tab);
+   var label=Label(newsSectionNames[i],0,0,tw,56,22,act?white:ink,"Semibold");label.HorizontalAlignment=HorizontalAlignment.Center;tab.Add(label);
+   slots.Add(new Slot{Card=tab,Label=label,Name=newsSectionNames[i],Action="news_category:"+i,Description=newsSectionNames[i],Row=-4,X=tabX,Y=150,W=tw,H=56});
+   tabX+=tw+14;
   }
   quoteSlotStart=-1;
   var articles=NewsItems(newsCategoryIndex);
-  int rowsTop=174;
-  if(newsCategoryIndex==3&&marketQuotes.Count>0){
-   int n=QuoteCount(),perRow=QuotePerRow(),gap=12,cw=(880-(perRow-1)*gap)/perRow,rows=(n+perRow-1)/perRow;
-   rowsTop=164+rows*72+10;
-   for(int i=0;i<n;i++){
-    var q=marketQuotes[i];double p=ChangePct(q);int col=i%perRow,row=i/perRow;
-    int chipX=x+22+col*(cw+gap),chipY=y+164+row*72;
-    var chip=new View{Size2D=new Size2D(cw,62),BackgroundColor=Sf(.92f,.93f,.96f,1),CornerRadius=new Vector4(16,16,16,16),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(chipX+cw/2f,chipY+31,0)};Add(chip);
-    if(i==0)quoteSlotStart=slots.Count;
-    slots.Add(new Slot{Card=chip,Name=q.Name,Action="quote:"+i,Description="OK pour le graphique du jour",Row=-6-row,X=chipX,Y=chipY,W=cw,H=62});
-    chip.Add(Label(q.Name,14,4,cw-28,22,14,muted,"Semibold"));
-    chip.Add(Label(PriceText(q,q.Price),14,28,cw-100,30,18,ink,"Semibold"));
-    var pct=Label((p>=0?"+":"−")+Math.Abs(p).ToString("0.00",frCulture)+" %",cw-92,28,80,30,15,PctColor(p,dark),"Semibold");pct.HorizontalAlignment=HorizontalAlignment.End;chip.Add(pct);
-   }
+  var body=new List<View>();
+  bool markets=newsCategoryIndex==3&&marketQuotes.Count>0;
+  newsArticleSlotStart=slots.Count;
+  if(markets)BuildMarketsBody(articles,body);
+  else if(articles.Count==0){var e=Label("Les articles apparaîtront dès que le flux sera disponible.",96,280,1200,40,26,muted,"Medium");root.Add(e);}
+  else BuildStoriesBody(articles,body);
+  string hint=markets?"←/→ rubrique ou cours · ↑/↓ parcourir · OK ouvrir · Retour fermer":"↑/↓ et ←/→ parcourir les titres · OK lire · Retour fermer";
+  var h=Label(hint,96,1010,1728,30,19,muted,"Medium");root.Add(h);
+  if(newsTabAnim){newsTabAnim=false;var a=new Animation(240);foreach(var v in body){v.Opacity=0;a.AnimateTo(v,"Opacity",1f,easeOut);}a.Play();}
+ }
+ void BuildStoriesBody(List<NewsArticle> articles,List<View> body)
+ {
+  int count=Math.Min(5,articles.Count);
+  // lead story
+  var lead=articles[0];int lx=96,ly=250,lw=1040,lh=585;
+  var card=new View{Size2D=new Size2D(lw,lh),BackgroundColor=Sf(.86f,.87f,.90f,1),CornerRadius=new Vector4(28,28,28,28),ClippingMode=ClippingModeType.ClipChildren,PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(lx+lw/2f,ly+lh/2f,0)};
+  Add(card);body.Add(card);
+  if(lead.Image!="")card.Add(new ImageView{ResourceUrl=lead.Image,Size2D=new Size2D(lw,lh),FittingMode=FittingModeType.ScaleToFill,SamplingMode=SamplingModeType.BoxThenLanczos,DesiredWidth=lw,DesiredHeight=lh});
+  else card.BackgroundColor=accent;
+  string scrim=NewsScrim(lw,lh);if(scrim!="")card.Add(new ImageView{ResourceUrl=scrim,Size2D=new Size2D(lw,lh)});
+  var kicker=new View{Position2D=new Position2D(40,lh-232),Size2D=new Size2D(150,36),BackgroundColor=accent,CornerRadius=new Vector4(18,18,18,18)};card.Add(kicker);
+  var kl=Label("À LA UNE",0,0,150,36,16,white,"Semibold");kl.HorizontalAlignment=HorizontalAlignment.Center;kicker.Add(kl);
+  int ll=lead.Title.Length;var title=Label(lead.Title,40,lh-204,lw-80,144,ll<=90?40:ll<=130?34:30,white,"Display");title.MultiLine=true;title.LineWrapMode=LineWrapMode.Word;title.VerticalAlignment=VerticalAlignment.Bottom;card.Add(title);
+  card.Add(Label(NewsByline(lead),40,lh-52,lw-80,30,19,new Color(1,1,1,.82f),"Medium"));
+  slots.Add(new Slot{Card=card,Label=title,Name=lead.Title,Action="news_item:0",Description=NewsByline(lead),Row=-5,X=lx,Y=ly,W=lw,H=lh});
+  // the next headlines
+  int cx=1176,cw=648,ch=135,gap=15;
+  for(int i=1;i<count;i++){
+   var a=articles[i];int cy=ly+(i-1)*(ch+gap);
+   var row=new View{Size2D=new Size2D(cw,ch),BackgroundColor=NewsCard(),CornerRadius=new Vector4(22,22,22,22),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(cx+cw/2f,cy+ch/2f,0)};
+   Add(row);body.Add(row);
+   int tx=22;
+   if(a.Image!=""){row.Add(new ImageView{ResourceUrl=a.Image,Position2D=new Position2D(12,12),Size2D=new Size2D(168,111),FittingMode=FittingModeType.ScaleToFill,SamplingMode=SamplingModeType.BoxThenLanczos,DesiredWidth=336,DesiredHeight=222,CornerRadius=new Vector4(14,14,14,14)});tx=196;}
+   // the whole headline, on up to three lines: long ones get a slightly smaller size instead of being cut
+   int len=a.Title.Length;float fs=len<=95?20:len<=125?18.5f:len<=150?17:16;
+   var t=Label(a.Title,tx,10,cw-tx-18,88,fs,ink,"Semibold");t.MultiLine=true;t.LineWrapMode=LineWrapMode.Word;t.VerticalAlignment=VerticalAlignment.Top;row.Add(t);
+   row.Add(Label(NewsByline(a),tx,ch-34,cw-tx-20,24,16,muted,"Medium"));
+   slots.Add(new Slot{Card=row,Label=t,Name=a.Title,Action="news_item:"+i,Description=NewsByline(a),Row=-5,X=cx,Y=cy,W=cw,H=ch});
+  }
+ }
+ void BuildMarketsBody(List<NewsArticle> articles,List<View> body)
+ {
+  int n=QuoteCount(),perRow=QuotePerRow(),gap=16,cw=(1728-(perRow-1)*gap)/perRow,rows=(n+perRow-1)/perRow,top=250;
+  for(int i=0;i<n;i++){
+   var q=marketQuotes[i];double p=ChangePct(q);int col=i%perRow,row=i/perRow;
+   int chipX=96+col*(cw+gap),chipY=top+row*96;
+   var chip=new View{Size2D=new Size2D(cw,84),BackgroundColor=NewsCard(),CornerRadius=new Vector4(20,20,20,20),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(chipX+cw/2f,chipY+42,0)};Add(chip);body.Add(chip);
+   if(i==0)quoteSlotStart=slots.Count;
+   slots.Add(new Slot{Card=chip,Name=q.Name,Action="quote:"+i,Description="OK pour le graphique du jour",Row=-6-row,X=chipX,Y=chipY,W=cw,H=84});
+   chip.Add(Label(q.Name,20,8,cw-40,26,17,muted,"Semibold"));
+   chip.Add(Label(PriceText(q,q.Price),20,38,cw-150,38,26,ink,"Semibold"));
+   var pct=Label((p>=0?"+":"−")+Math.Abs(p).ToString("0.00",frCulture)+" %",cw-140,38,120,38,21,PctColor(p,dark),"Semibold");pct.HorizontalAlignment=HorizontalAlignment.End;chip.Add(pct);
   }
   newsArticleSlotStart=slots.Count;
-  if(articles.Count==0){
-   panel.Add(Label("Les articles apparaîtront dès que le flux sera disponible.",30,rowsTop+23,850,96,23,muted,"Medium"));
-  }else{
-   int count=Math.Min(ArticleLimit(),articles.Count);
-   for(int i=0;i<count;i++){
-    var article=articles[i];int articleY=rowsTop+i*108;
-    var row=new View{Position2D=new Position2D(22,articleY),Size2D=new Size2D(880,96),BackgroundColor=Sf(.95f,.96f,.98f,1),CornerRadius=new Vector4(16,16,16,16)};
-    row.PivotPoint=new Position(.5f,.5f,.5f);row.PositionUsesPivotPoint=true;
-    Add(row);
-    int tx=18;
-    if(article.Image!=""){row.Add(new ImageView{ResourceUrl=article.Image,Position2D=new Position2D(6,6),Size2D=new Size2D(150,84),FittingMode=FittingModeType.ScaleToFill,DesiredWidth=300,DesiredHeight=168,CornerRadius=new Vector4(12,12,12,12)});tx=174;}
-    var title=Label(article.Title,tx,7,862-tx,52,19,ink,"Semibold");title.MultiLine=true;title.LineWrapMode=LineWrapMode.Word;row.Add(title);
-    string byline=article.Source+(article.Published==""?"":" · "+article.Published);
-    row.Add(Label(byline,tx,60,862-tx,25,15,muted,"Medium"));
-    slots.Add(new Slot{Card=row,Label=title,Name=article.Title,Action="news_item:"+i,Description=byline,Row=-5,X=x+22,Y=y+articleY,W=880,H=96});
-   }
+  int at=top+rows*96+20,count=Math.Min(ArticleLimit(),articles.Count);
+  for(int i=0;i<count;i++){
+   var a=articles[i];int ry=at+i*108;
+   var r=new View{Size2D=new Size2D(1728,96),BackgroundColor=NewsCard(),CornerRadius=new Vector4(20,20,20,20),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(96+864f,ry+48,0)};Add(r);body.Add(r);
+   int tx=22;
+   if(a.Image!=""){r.Add(new ImageView{ResourceUrl=a.Image,Position2D=new Position2D(8,8),Size2D=new Size2D(142,80),FittingMode=FittingModeType.ScaleToFill,DesiredWidth=284,DesiredHeight=160,CornerRadius=new Vector4(12,12,12,12)});tx=168;}
+   var t=Label(a.Title,tx,10,1728-tx-280,76,21,ink,"Semibold");t.MultiLine=true;t.LineWrapMode=LineWrapMode.Word;r.Add(t);
+   var m=Label(NewsByline(a),1728-270,0,250,96,16,muted,"Medium");m.HorizontalAlignment=HorizontalAlignment.End;m.VerticalAlignment=VerticalAlignment.Center;r.Add(m);
+   slots.Add(new Slot{Card=r,Label=t,Name=a.Title,Action="news_item:"+i,Description=NewsByline(a),Row=-5,X=96,Y=ry,W=1728,H=96});
   }
-  panel.Add(Label("←/→ rubrique · ↓ articles · OK détail",28,720,850,25,16,muted,"Medium"));
  }
  NewsArticle SelectedNewsArticle()
  {
@@ -2286,8 +2358,8 @@ public sealed class QuietHome : NUIApplication
   var pages=new List<string>();if(article==null){pages.Add("");return pages;}
   ArticleFull full;articleCache.TryGetValue(article.Url,out full);
   var blocks=full!=null&&full.Blocks.Count>0?full.Blocks:new List<string>{article.Summary==""?"Texte indisponible.":article.Summary};
-  const int perLine=104;var current=new System.Text.StringBuilder();int used=0;
-  int Capacity()=>pages.Count==0?10:21;
+  const int perLine=68;var current=new System.Text.StringBuilder();int used=0;
+  int Capacity()=>20;
   void Flush(){pages.Add(current.ToString());current.Clear();used=0;}
   foreach(var raw in blocks){
    bool head=raw.StartsWith("#");string text=head?raw.Substring(1):raw;
@@ -2310,44 +2382,44 @@ public sealed class QuietHome : NUIApplication
  }
  TextLabel ArticleBody(string markup,int x,int y,int w,int h)
  {
-  var body=Label(markup,x,y,w,h,25,ink,"Medium");body.MultiLine=true;body.LineWrapMode=LineWrapMode.Word;body.VerticalAlignment=VerticalAlignment.Top;body.EnableMarkup=true;return body;
+  var body=Label(markup,x,y,w,h,27,ink,"Medium");body.MultiLine=true;body.LineWrapMode=LineWrapMode.Word;body.VerticalAlignment=VerticalAlignment.Top;body.EnableMarkup=true;return body;
  }
+ // Reader in two panes, like a magazine spread: the picture (slow zoom), headline and progress on the left,
+ // the text on the right in a column of about 70 characters. Pages slide when turned.
  void BuildNewsDetail()
  {
   var article=SelectedNewsArticle();
   if(article==null){BuildNewsDropdown();return;}
-  Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=new Color(.02f,.03f,.06f,.86f)});
-  int pw=1620,ph=960;
-  var panel=Panel(150,60,pw,ph,Sf(.99f,.99f,1,1),30);
+  var root=NewsRoot();
   ArticleFull full;bool ready=articleCache.TryGetValue(article.Url,out full);
   bool loading=!ready&&articlePending==article.Url&&(DateTime.Now-articlePendingAt).TotalSeconds<15;
   var pages=ArticlePages(article);newsDetailPage=Math.Max(0,Math.Min(newsDetailPage,pages.Count-1));
   string category=newsCategoryIndex>=0&&newsCategoryIndex<newsSectionNames.Length?newsSectionNames[newsCategoryIndex]:"Actualités";
-  if(newsDetailPage==0){
-   string image=ready&&full.Image!=""?full.Image:article.Image;
-   if(image!="")panel.Add(new ImageView{ResourceUrl=image,Position2D=new Position2D(40,40),Size2D=new Size2D(720,405),FittingMode=FittingModeType.ScaleToFill,DesiredWidth=1440,DesiredHeight=810,CornerRadius=new Vector4(20,20,20,20)});
-   else panel.Add(new View{Position2D=new Position2D(40,40),Size2D=new Size2D(720,405),BackgroundColor=Sf(.93f,.94f,.97f,1),CornerRadius=new Vector4(20,20,20,20)});
-   panel.Add(Label(category.ToUpperInvariant()+" · "+article.Source,800,44,780,30,18,accent,"Semibold"));
-   var title=Label(article.Title,800,84,780,250,38,ink,"Display");title.MultiLine=true;title.LineWrapMode=LineWrapMode.Word;title.VerticalAlignment=VerticalAlignment.Top;panel.Add(title);
-   if(article.Published!="")panel.Add(Label("Publié le "+article.Published.Replace(" "," à "),800,350,780,28,18,muted,"Medium"));
-   int words=0;if(ready)foreach(var block in full.Blocks)words+=block.Split(' ').Length;
-   string status=loading?"Chargement de l’article complet…":ready&&full.Blocks.Count>0?"Lecture "+Math.Max(1,(int)Math.Round(words/230.0))+" min · "+pages.Count+" page"+(pages.Count>1?"s":""):"Article complet indisponible · résumé affiché";
-   panel.Add(Label(status,800,386,780,28,18,loading?accent:muted,"Semibold"));
-   panel.Add(ArticleBody(pages[0],40,476,1540,400));
-  }else{
-   string head=category.ToUpperInvariant()+" · "+(article.Title.Length>110?article.Title.Substring(0,107)+"…":article.Title);
-   panel.Add(Label(head,40,34,1540,34,19,muted,"Semibold"));
-   panel.Add(new View{Position2D=new Position2D(40,80),Size2D=new Size2D(1540,2),BackgroundColor=Sf(.90f,.91f,.94f,1)});
-   panel.Add(ArticleBody(pages[newsDetailPage],40,104,1540,772));
-  }
-  panel.Add(new View{Position2D=new Position2D(40,ph-66),Size2D=new Size2D(1540,2),BackgroundColor=Sf(.90f,.91f,.94f,1)});
-  panel.Add(Label((pages.Count>1?"Page "+(newsDetailPage+1)+" / "+pages.Count+" · ←/→ pour tourner les pages · ":"")+"Retour aux titres",40,ph-56,1100,36,18,muted,"Medium"));
-  var src=Label("Source : "+article.Source,1180,ph-56,400,36,18,muted,"Medium");src.HorizontalAlignment=HorizontalAlignment.End;panel.Add(src);
+  int lx=96,lw=680;
+  string image=ready&&full.Image!=""?full.Image:article.Image;
+  var frame=new View{Position2D=new Position2D(lx,90),Size2D=new Size2D(lw,383),CornerRadius=new Vector4(24,24,24,24),ClippingMode=ClippingModeType.ClipChildren,BackgroundColor=image!=""?Sf(.86f,.87f,.90f,1):accent};root.Add(frame);
+  if(image!=""){var img=new ImageView{ResourceUrl=image,Size2D=new Size2D(lw,383),FittingMode=FittingModeType.ScaleToFill,SamplingMode=SamplingModeType.BoxThenLanczos,DesiredWidth=lw*2,DesiredHeight=766,PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(lw/2f,383/2f,0)};frame.Add(img);
+   var kb=new Animation(24000);kb.AnimateTo(img,"Scale",new Vector3(1.08f,1.08f,1),easeInOut);kb.Play();}
+  root.Add(Label(category.ToUpperInvariant()+" · "+article.Source.ToUpperInvariant(),lx,500,lw,28,17,accent,"Semibold"));
+  var title=Label(article.Title,lx,536,lw,230,36,ink,"Display");title.MultiLine=true;title.LineWrapMode=LineWrapMode.Word;title.VerticalAlignment=VerticalAlignment.Top;root.Add(title);
+  int words=0;if(ready)foreach(var block in full.Blocks)words+=block.Split(' ').Length;
+  string when=RelTime(article.Published);
+  string status=loading?"Chargement de l’article complet…":ready&&full.Blocks.Count>0?"Lecture "+Math.Max(1,(int)Math.Round(words/230.0))+" min":"Résumé · article complet indisponible";
+  root.Add(Label((when!=""?when+" · ":"")+status,lx,786,lw,28,19,loading?accent:muted,"Medium"));
+  // progress: one segment per page, the current ones in the accent colour
+  int pc=pages.Count,segGap=8,segW=Math.Max(12,(lw-(pc-1)*segGap)/Math.Max(1,pc));
+  if(pc>1)for(int i=0;i<pc;i++)root.Add(new View{Position2D=new Position2D(lx+i*(segW+segGap),842),Size2D=new Size2D(segW,6),CornerRadius=new Vector4(3,3,3,3),BackgroundColor=i<=newsDetailPage?accent:NewsLine()});
+  root.Add(Label(pc>1?"Page "+(newsDetailPage+1)+" sur "+pc:"",lx,860,lw,26,17,muted,"Medium"));
+  root.Add(new View{Position2D=new Position2D(832,90),Size2D=new Size2D(2,850),BackgroundColor=NewsLine()});
+  var text=ArticleBody(pages[newsDetailPage],880,84,944,880);root.Add(text);
+  if(newsFlip!=0){float bx=text.PositionX;text.PositionX=bx+60*newsFlip;text.Opacity=0;var a=new Animation(280);a.AnimateTo(text,"PositionX",bx,easeOut);a.AnimateTo(text,"Opacity",1f,easeOut);a.Play();newsFlip=0;}
+  var h=Label((pc>1?"←/→ tourner les pages · ":"")+"Retour aux titres",96,1010,1200,30,19,muted,"Medium");root.Add(h);
+  var src=Label("Source : "+article.Source,1224,1010,600,30,19,muted,"Medium");src.HorizontalAlignment=HorizontalAlignment.End;root.Add(src);
  }
  void OpenNewsMenu(int category)
  {
   newsReturnSelected=selected;newsReturnArea=area;newsCategoryIndex=Math.Max(0,Math.Min(newsSectionNames.Length-1,category));newsArticleIndex=0;
-  newsMenuOpen=true;newsDetailOpen=false;area=7;BuildPage();selected=newsCategorySlotStart+newsCategoryIndex;UpdateFocus(false);
+  newsMenuOpen=true;newsDetailOpen=false;newsAnimIn=true;area=7;BuildPage();selected=newsCategorySlotStart+newsCategoryIndex;UpdateFocus(false);
   if(DateTime.Now-lastNewsRequest>=TimeSpan.FromMinutes(30))RequestNews();
   WriteState("news_menu_opened:"+newsSectionNames[newsCategoryIndex]);
  }
@@ -2366,7 +2438,7 @@ public sealed class QuietHome : NUIApplication
    return true;
   }
   if(back){
-   if(newsDetailOpen){newsDetailOpen=false;area=8;selected=newsArticleSlotStart+newsArticleIndex;BuildPage();WriteState("news_detail_closed");}
+   if(newsDetailOpen){newsDetailOpen=false;newsAnimIn=true;area=8;selected=newsArticleSlotStart+newsArticleIndex;BuildPage();WriteState("news_detail_closed");}
    else CloseNewsMenu();
    return true;
   }
@@ -2375,13 +2447,13 @@ public sealed class QuietHome : NUIApplication
    if(pageDirection!=0){
     int pageCount=ArticlePages(SelectedNewsArticle()).Count;
     int next=Math.Max(0,Math.Min(pageCount-1,newsDetailPage+pageDirection));
-    if(next!=newsDetailPage){newsDetailPage=next;BuildPage();area=9;UpdateFocus(false);WriteState("news_detail_page:"+newsDetailPage);}
+    if(next!=newsDetailPage){newsFlip=next>newsDetailPage?1:-1;newsDetailPage=next;BuildPage();area=9;UpdateFocus(false);WriteState("news_detail_page:"+newsDetailPage);}
    }
    return true;
   }
   int direction=key=="Left"?-1:key=="Right"?1:0;
   if(area==7){
-   if(direction!=0){newsCategoryIndex=(newsCategoryIndex+direction+newsSectionNames.Length)%newsSectionNames.Length;quoteDetailOpen=false;BuildPage();selected=newsCategorySlotStart+newsCategoryIndex;UpdateFocus(false);return true;}
+   if(direction!=0){newsCategoryIndex=(newsCategoryIndex+direction+newsSectionNames.Length)%newsSectionNames.Length;quoteDetailOpen=false;newsTabAnim=true;BuildPage();selected=newsCategorySlotStart+newsCategoryIndex;UpdateFocus(false);return true;}
    if(key=="Down"||confirm){
     if(quoteSlotStart>=0){area=11;quoteIndex=0;selected=quoteSlotStart;UpdateFocus(false);return true;}
     var articles=NewsItems(newsCategoryIndex);
@@ -2400,10 +2472,18 @@ public sealed class QuietHome : NUIApplication
   }
   if(area==8){
    if(key=="Up"){if(quoteSlotStart>=0){int n=QuoteCount();quoteIndex=((n-1)/QuotePerRow())*QuotePerRow();area=11;selected=quoteSlotStart+quoteIndex;}else{area=7;selected=newsCategorySlotStart+newsCategoryIndex;}UpdateFocus(false);return true;}
-   if(direction!=0){newsCategoryIndex=(newsCategoryIndex+direction+newsSectionNames.Length)%newsSectionNames.Length;newsArticleIndex=0;area=8;BuildPage();if(NewsItems(newsCategoryIndex).Count>0)selected=newsArticleSlotStart;else{area=7;selected=newsCategorySlotStart+newsCategoryIndex;}UpdateFocus(false);return true;}
+   if(quoteSlotStart<0&&NewsItems(newsCategoryIndex).Count>1){
+    int cnt=Math.Min(ArticleLimit(),NewsItems(newsCategoryIndex).Count);
+    if(direction==1&&newsArticleIndex==0){newsArticleIndex=1;selected=newsArticleSlotStart+1;UpdateFocus();return true;}
+    if(direction==-1&&newsArticleIndex>0){newsArticleIndex=0;selected=newsArticleSlotStart;UpdateFocus();return true;}
+    if(key=="Up"){if(newsArticleIndex>1){newsArticleIndex--;selected=newsArticleSlotStart+newsArticleIndex;}else{area=7;selected=newsCategorySlotStart+newsCategoryIndex;}UpdateFocus();return true;}
+    if(key=="Down"){if(newsArticleIndex==0)newsArticleIndex=1;else if(newsArticleIndex<cnt-1)newsArticleIndex++;selected=newsArticleSlotStart+newsArticleIndex;UpdateFocus();return true;}
+    if(direction!=0)return true;
+   }
+   if(direction!=0){newsCategoryIndex=(newsCategoryIndex+direction+newsSectionNames.Length)%newsSectionNames.Length;newsArticleIndex=0;area=8;newsTabAnim=true;BuildPage();if(NewsItems(newsCategoryIndex).Count>0)selected=newsArticleSlotStart;else{area=7;selected=newsCategorySlotStart+newsCategoryIndex;}UpdateFocus(false);return true;}
    var articles=NewsItems(newsCategoryIndex);int count=Math.Min(ArticleLimit(),articles.Count);
    if(key=="Down"&&count>0){newsArticleIndex=(newsArticleIndex+1)%count;selected=newsArticleSlotStart+newsArticleIndex;UpdateFocus(false);return true;}
-   if(confirm&&count>0){newsArticleIndex=Math.Max(0,selected-newsArticleSlotStart);newsDetailPage=0;newsDetailOpen=true;area=9;RequestArticle(SelectedNewsArticle());BuildPage();UpdateFocus(false);WriteState("news_detail_opened");return true;}
+   if(confirm&&count>0){newsArticleIndex=Math.Max(0,selected-newsArticleSlotStart);newsDetailPage=0;newsDetailOpen=true;newsAnimIn=true;area=9;RequestArticle(SelectedNewsArticle());BuildPage();UpdateFocus(false);WriteState("news_detail_opened");return true;}
    return true;
   }
   return true;
@@ -2430,7 +2510,7 @@ public sealed class QuietHome : NUIApplication
    var s=slots[i];bool newsControl=s.Action.StartsWith("news_category:")||s.Action.StartsWith("news_item:")||s.Action.StartsWith("quote:");
    // PIN pad: focus is shown only on its starting key (1), so you know where you are but nobody can follow the code.
    bool f=factDetailOpen?false:page==11&&!findUnlocked?selected==i&&slots[i].Action=="pin:1":page==3?area==3&&selected==i:newsMenuOpen?newsControl&&area!=9&&!quoteDetailOpen&&selected==i:area!=0&&area!=9&&selected==i;
-   float scale=f?(page==8||page==9||page==10||page==11?(s.H>120?1.06f:1.05f):page==2&&s.Row==2?1.04f:page==5&&s.Action.StartsWith("ha_lamp:")?1.08f:page==5||page==4?1.05f:s.Action=="news"?1.035f:newsControl?1.015f:page==1&&s.Row>=0?1.055f:page==2&&s.Row>=0?1.035f:s.Row==0?1.05f:s.Row==1?(page==0?1.1f:1.03f):s.Row==-2?(page==0?1.07f:1.025f):s.Row==-1?1.18f:1):1;
+   float scale=f?(page==8||page==9||page==10||page==11?(s.H>120?1.06f:1.05f):page==2&&s.Row==2?1.04f:page==5&&s.Action.StartsWith("ha_lamp:")?1.08f:page==5||page==4?1.05f:s.Action=="news"?1.035f:newsControl?(s.Action.StartsWith("news_category:")?1.06f:s.Action=="news_item:0"&&s.W>1000?1.025f:1.035f):page==1&&s.Row>=0?1.055f:page==2&&s.Row>=0?1.035f:s.Row==0?1.05f:s.Row==1?(page==0?1.1f:1.03f):s.Row==-2?(page==0?1.07f:1.025f):s.Row==-1?1.18f:1):1;
    // focus = lift (scale + soft shadow) and a thin light edge, never a thick coloured outline
    bool edgeAtRest=page==1&&s.Row>=0||s.Row==0&&page==0||s.Row==-1;
    s.Card.BorderlineWidth=f?2.5f:edgeAtRest?1:0;
@@ -2505,6 +2585,7 @@ public sealed class QuietHome : NUIApplication
    if(coverPopupOpen){HandleCoverPopupKey(k);return;}
    if(lightOpen&&catalogOpen){HandleCatalogKey(k);return;}
    if(lightOpen){HandleLightKey(k);return;}
+   if(ccOpen){HandleCcKey(k);return;}
    if(appearOpen){HandleAppearanceKey(k);return;}
    if(configOpen){HandleConfigKey(k);return;}
    if(pictureOpen){HandlePictureKey(k);return;}
@@ -2691,6 +2772,7 @@ public sealed class QuietHome : NUIApplication
   if(a.StartsWith("ha_lamp:")){ToggleLamp(a.Substring(8));return;}
   if(a=="picturemode"){OpenPicture();return;}
   if(a=="config"){OpenConfig();return;}
+  if(a=="cc"){OpenControlCenter();return;}
   if(a=="controllers"){Launch("org.tizen.menu","add-bluetooth-keyboard");return;}
   if(a=="network"){Launch("org.tizen.menu","networksettings");return;}
   if(a=="volume"||a=="brightness"||a=="contrast"){RefreshSettings();if(a!="volume"&&!CanEdit(a)){ShowError((a=="brightness"?"Luminosité":"Contraste")+" indisponible sur cette entrée.");return;}editing=a;UpdateFocus();return;}
@@ -3021,6 +3103,141 @@ public sealed class QuietHome : NUIApplication
   else if(result=="ok")configNote="Enregistré · les services concernés s’arrêtent au prochain démarrage.";
   else if(!privacyWritable)configNote="Vie privée : une session root doit d’abord autoriser ces interrupteurs.";
   if(configOpen&&!configClosing&&configSheet!=null){for(int i=0;i<privacyRows.Length;i++)PaintSwitch(i,true);if(configNote!="")BuildPage();}
+ }
+ // ---- Centre de contrôle, like tvOS: the top-right settings button slides a panel in from the right with the time,
+ // quick toggles and two sliders. Values update in place; ←/→ moves a slider, OK toggles or opens. ----
+ sealed class CcTile { public string Id,Title; public int Row,Col,X,Y,W,H; public View Card,Fill; public TextLabel Value; public bool Slider; }
+ bool ccOpen,ccSlideIn,ccClosing;int ccSel;View ccSheet,ccDim;readonly List<CcTile> ccTiles=new List<CcTile>();
+ static readonly string[][] ccLayout={new[]{"ambient","mute"},new[]{"volume"},new[]{"brightness"},new[]{"game","picture"},new[]{"sleep","theme"},new[]{"backlight","config"},new[]{"settings","system"},new[]{"tvsettings","network"}};
+ static readonly Dictionary<string,string[]> ccInfo=new Dictionary<string,string[]>{
+  {"ambient",new[]{"Écran de veille","moon"}},{"mute",new[]{"Son","speaker"}},{"volume",new[]{"Volume","speaker"}},{"brightness",new[]{"Luminosité","sun"}},
+  {"game",new[]{"Mode Jeu","gamepad"}},{"picture",new[]{"Mode d’image","picture"}},{"sleep",new[]{"Minuterie","timer"}},{"theme",new[]{"Thème","theme"}},
+  {"backlight",new[]{"Rétroéclairage","bulb"}},{"config",new[]{"Configuration","remote"}},{"settings",new[]{"Réglages","sliders"}},{"system",new[]{"Système","info"}},{"tvsettings",new[]{"Paramètres TV","gear"}},{"network",new[]{"Réseau","wifi"}}};
+ Color CcTileBg(bool on){return on?accent:dark?new Color(1,1,1,.08f):new Color(0,0,0,.055f);}
+ bool CcOn(string id){return id=="mute"?currentMute==1:id=="game"?SettingValue("game-mode")=="1":id=="sleep"?SettingValue("sleeptimer")!=""&&SettingValue("sleeptimer")!="0":id=="backlight"?LampStateText(backlightId).StartsWith("Allum"):false;}
+ string CcValue(string id)
+ {
+  switch(id){
+   case "mute":return currentMute<0?"—":currentMute==1?"Muet":"Activé";
+   case "volume":return currentVolume<0?"—":currentVolume.ToString();
+   case "brightness":return SettingValue("brightness")==""?"—":SettingName("brightness");
+   case "game":return SettingName("game-mode");
+   case "picture":return SettingName("picturemode");
+   case "sleep":return SettingName("sleeptimer");
+   case "theme":return prefTheme=="dark"?"Sombre":prefTheme=="light"?"Clair":"Auto";
+   case "backlight":return LampStateText(backlightId);
+   case "config":return ConfigSummary();
+   case "settings":return "Image, son, apparence";
+   case "system":return "Infos et état";
+   case "tvsettings":return "Samsung";
+   case "network":return "Wi-Fi";
+   default:return "";
+  }
+ }
+ float CcLevel(string id)
+ {
+  if(id=="volume")return currentVolume<0?0:currentVolume/100f;
+  double n;if(!double.TryParse(SettingValue(id),NumberStyles.Float,CultureInfo.InvariantCulture,out n))return 0;
+  var r=levelRange.TryGetValue(id,out var v)?v:new[]{0d,50d};return (float)Math.Max(0,Math.Min(1,(n-r[0])/(r[1]-r[0])));
+ }
+ void OpenControlCenter(){RefreshSettings();ccOpen=true;ccSlideIn=true;ccClosing=false;ccSel=0;BuildPage();WriteState("control_center");}
+ void CloseControlCenter(Action then=null)
+ {
+  if(ccClosing)return;ccClosing=true;
+  if(ccSheet==null){ccOpen=false;ccClosing=false;if(then!=null)then();else BuildPage();return;}
+  var a=new Animation(240);a.AnimateTo(ccSheet,"PositionX",1920f,easeInOut);if(ccDim!=null)a.AnimateTo(ccDim,"Opacity",0f);
+  a.Finished+=(o,e)=>{ccOpen=false;ccClosing=false;if(then!=null)then();else BuildPage();};a.Play();
+ }
+ void BuildControlCenter()
+ {
+  ccTiles.Clear();
+  ccDim=Add(new View{Size2D=new Size2D(1920,1080),BackgroundColor=new Color(0,0,0,dark?.40f:.22f)});
+  int pw=600,ph=1040,px=1920-28-pw,py=20,pad=36,inner=pw-2*pad,gap=12;
+  var sheet=Panel(ccSlideIn?1920:px,py,pw,ph,dark?new Color(.10f,.11f,.15f,.98f):new Color(.985f,.98f,.97f,.98f),46);
+  sheet.BorderlineWidth=1;sheet.BorderlineColor=GlassEdge();sheet.BoxShadow=new Shadow(80f,new Color(0,0,0,.35f),new Vector2(0,30));ccSheet=sheet;AddGlass(sheet,pw,ph,46);
+  var now=DateTime.Now;
+  sheet.Add(Label(now.ToString("HH:mm"),pad,26,300,76,64,ink,"Display"));
+  sheet.Add(Label(char.ToUpper(frDays[(int)now.DayOfWeek][0])+frDays[(int)now.DayOfWeek].Substring(1)+" "+now.Day+" "+frMonths[now.Month-1],pad,104,inner,30,21,muted,"Medium"));
+  var brand=Label("BelAir OS",pad,48,inner,30,19,muted,"Semibold");brand.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(brand);
+  int y=146;
+  for(int r=0;r<ccLayout.Length;r++){
+   var ids=ccLayout[r];bool slider=ids.Length==1,compact=r==ccLayout.Length-1;int h=slider?84:compact?76:100,w=slider?inner:(inner-gap)/2;
+   for(int c=0;c<ids.Length;c++){
+    string id=ids[c];var info=ccInfo[id];int x=pad+c*(w+gap);bool on=CcOn(id);
+    var card=new View{Size2D=new Size2D(w,h),BackgroundColor=CcTileBg(on),CornerRadius=new Vector4(28,28,28,28),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,Position=new Position(x+w/2f,y+h/2f,0)};sheet.Add(card);
+    var t=new CcTile{Id=id,Title=info[0],Row=r,Col=c,X=x,Y=y,W=w,H=h,Card=card,Slider=slider};
+    var fg=on?white:ink;
+    bool row1=slider||compact;
+    card.Add(new ImageView{ResourceUrl=IconFile(info[1],HexOf(fg)),Position2D=new Position2D(22,row1?(compact?23:14):14),Size2D=new Size2D(30,30)});
+    card.Add(Label(info[0],row1?64:22,row1?(compact?10:12):50,w-(row1?(compact?84:150):40),32,20,fg,"Semibold"));
+    if(slider){
+     t.Value=Label(CcValue(id),w-120,14,98,32,20,muted,"Semibold");t.Value.HorizontalAlignment=HorizontalAlignment.End;card.Add(t.Value);
+     var track=new View{Position2D=new Position2D(22,54),Size2D=new Size2D(w-44,14),CornerRadius=new Vector4(7,7,7,7),BackgroundColor=dark?new Color(1,1,1,.14f):new Color(0,0,0,.10f)};card.Add(track);
+     t.Fill=new View{Size2D=new Size2D(Math.Max(14,(int)((w-44)*CcLevel(id))),14),CornerRadius=new Vector4(7,7,7,7),BackgroundColor=accent};track.Add(t.Fill);
+    }else{
+     t.Value=compact?Label(CcValue(id),64,40,w-84,24,16,muted,"Medium"):Label(CcValue(id),22,74,w-40,24,17,on?new Color(1,1,1,.85f):muted,"Medium");card.Add(t.Value);
+    }
+    ccTiles.Add(t);
+   }
+   y+=h+gap;
+  }
+  var hint=Label("←/→ régler ou choisir · OK activer · Retour fermer",0,ph-46,pw,28,17,muted,"Medium");hint.HorizontalAlignment=HorizontalAlignment.Center;sheet.Add(hint);
+  ccSel=Math.Max(0,Math.Min(ccSel,ccTiles.Count-1));CcFocus(-1,false);
+  if(ccSlideIn){ccSlideIn=false;ccDim.Opacity=0;var a=new Animation(380);a.AnimateTo(sheet,"PositionX",(float)px,springOut);a.AnimateTo(ccDim,"Opacity",1f,easeOut);a.Play();}
+ }
+ void CcFocus(int previous,bool animate)
+ {
+  var a=animate?new Animation(260):null;
+  for(int i=0;i<ccTiles.Count;i++){
+   var t=ccTiles[i];bool f=i==ccSel;float sc=f?(t.Slider?1.03f:1.06f):1f;
+   bool on=!t.Slider&&CcOn(t.Id);t.Card.BackgroundColor=f&&!on?(dark?new Color(1,1,1,.18f):new Color(1,1,1,1)):CcTileBg(on);
+   t.Card.BorderlineWidth=f&&dark?2:0;t.Card.BorderlineColor=new Color(1,1,1,.9f);
+   t.Card.BoxShadow=f?new Shadow(40f,new Color(0,0,0,dark?.5f:.16f),new Vector2(0,16)):new Shadow(0f,new Color(0,0,0,0),new Vector2(0,0));
+   if(f)t.Card.RaiseToTop();
+   if(animate&&(i==ccSel||i==previous))a.AnimateTo(t.Card,"Scale",new Vector3(sc,sc,1),f?springOut:easeOut);else t.Card.Scale=new Vector3(sc,sc,1);
+  }
+  a?.Play();
+ }
+ void CcRefresh(bool animate=true)
+ {
+  RefreshSettings();
+  foreach(var t in ccTiles){
+   if(t.Value!=null)t.Value.Text=CcValue(t.Id);
+   if(t.Fill!=null){float w=Math.Max(14,(t.W-44)*CcLevel(t.Id));if(animate){var a=new Animation(140);a.AnimateTo(t.Fill,"SizeWidth",w,easeOut);a.Play();}else t.Fill.SizeWidth=w;}
+   else{bool on=CcOn(t.Id);t.Card.BackgroundColor=t==ccTiles[ccSel]&&!on?(dark?new Color(1,1,1,.18f):new Color(1,1,1,1)):CcTileBg(on);}
+  }
+ }
+ void HandleCcKey(string k)
+ {
+  if(ccClosing||ccTiles.Count==0)return;
+  if(k=="XF86Back"||k=="Back"||k=="Escape"||k=="XF86Exit"){CloseControlCenter();return;}
+  var t=ccTiles[ccSel];int prev=ccSel;
+  if(k=="Up"||k=="Down"){
+   int nr=t.Row+(k=="Up"?-1:1);if(nr<0||nr>=ccLayout.Length)return;
+   int nc=Math.Min(t.Col,ccLayout[nr].Length-1);ccSel=ccTiles.FindIndex(x=>x.Row==nr&&x.Col==nc);CcFocus(prev,true);return;
+  }
+  if(k=="Left"||k=="Right"){
+   int d=k=="Left"?-1:1;
+   if(t.Slider){if(t.Id=="volume")ChangeVolume(d);else ChangeLevel(t.Id,d);CcRefresh();return;}
+   int nc=t.Col+d;if(nc<0||nc>=ccLayout[t.Row].Length)return;ccSel=ccTiles.FindIndex(x=>x.Row==t.Row&&x.Col==nc);CcFocus(prev,true);return;
+  }
+  if(k!="Return"&&k!="KP_Enter")return;
+  Press(t.Card);
+  switch(t.Id){
+   case "mute":{int n;int r=sound_manager_get_master_mute(out n);if(r==0)r=sound_manager_set_master_mute(n==1?0:1);if(r!=0)ShowError("Utilisez la touche Muet de la télécommande.");CcRefresh();break;}
+   case "game":RefreshSettings();SetSetting("game-mode",SettingValue("game-mode")=="1"?"0":"1");CcRefresh();break;
+   case "sleep":{RefreshSettings();int n;if(int.TryParse(SettingValue("sleeptimer"),out n))SetSetting("sleeptimer",((n+1)%5).ToString());CcRefresh();break;}
+   case "theme":prefTheme=prefTheme=="auto"?"light":prefTheme=="light"?"dark":"auto";SavePrefs();ApplyTheme();BuildPage();WriteState("pref:theme");break;
+   case "volume":case "brightness":break;
+   case "ambient":CloseControlCenter(()=>{BuildPage();lastInput=DateTime.Now;OpenAmbient();});break;
+   case "picture":CloseControlCenter(()=>{page=2;area=1;selected=3;BuildPage();OpenPicture();});break;
+   case "backlight":CloseControlCenter(()=>{if(page!=0&&page!=5)page=0;lightId=backlightId;lightOpen=true;catalogOpen=false;lightRow=0;lightCol=0;lightScroll=0;BuildPage();});break;
+   case "config":CloseControlCenter(()=>{page=2;area=1;CloseOverlays();OpenConfig();});break;
+   case "settings":CloseControlCenter(()=>{OpenSettings("control_center");});break;
+   case "system":CloseControlCenter(()=>{page=6;area=1;selected=0;CloseOverlays();BuildPage();});break;
+   case "tvsettings":CloseControlCenter(()=>{BuildPage();Launch("org.tizen.menu");});break;
+   case "network":CloseControlCenter(()=>{BuildPage();Launch("org.tizen.menu","networksettings");});break;
+  }
  }
  // ---- Motion and glass, in the spirit of tvOS: the focused card lifts with a small spring and a sheen sweeps
  // across it, OK presses it in, pages fade in, and glass panels get a specular top and a light rim. ----
