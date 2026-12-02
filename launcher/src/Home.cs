@@ -157,7 +157,8 @@ public sealed class QuietHome : NUIApplication
  bool trafficAvailable,trafficHasAlert;
  string newsUpdated="";
  readonly List<NewsSection> newsSections=new List<NewsSection>();
- readonly string[] newsSectionNames={"Paris","France","Monde","Bourse","Analyses"};
+ readonly string[] newsSectionNames={"Paris","Orléans","New York","France","Monde","Bourse","Analyses"};
+ int BourseTab=>Array.IndexOf(newsSectionNames,"Bourse");
  readonly List<MarketQuote> marketQuotes=new List<MarketQuote>();
  readonly Dictionary<string,ArticleFull> articleCache=new Dictionary<string,ArticleFull>();
  DateTime lastMarketsRequest=DateTime.MinValue,articlePendingAt=DateTime.MinValue;string articlePending="";
@@ -262,7 +263,7 @@ public sealed class QuietHome : NUIApplication
   }
   else if(requested=="show:swu-test"){swuTest=!swuTest;UpdateGuard();BuildPage();}
   else if(requested=="show:brief"){page=0;area=1;selected=0;BuildPage();OpenBrief();}
-  else if(requested!=null&&requested.StartsWith("show:quote:")){var qp=requested.Substring(11).Split(':');int qi,qr=0;if(int.TryParse(qp[0],out qi)){if(qp.Length>1)int.TryParse(qp[1],out qr);page=0;area=1;BuildPage();OpenNewsMenu(3);quoteIndex=qi;quoteRange=Math.Max(0,Math.Min(5,qr));area=11;quoteDetailOpen=true;BuildPage();}}
+  else if(requested!=null&&requested.StartsWith("show:quote:")){var qp=requested.Substring(11).Split(':');int qi,qr=0;if(int.TryParse(qp[0],out qi)){if(qp.Length>1)int.TryParse(qp[1],out qr);page=0;area=1;BuildPage();OpenNewsMenu(BourseTab);quoteIndex=qi;quoteRange=Math.Max(0,Math.Min(5,qr));area=11;quoteDetailOpen=true;BuildPage();}}
   else if(requested!=null&&requested.StartsWith("show:light:")){page=5;area=1;selected=0;lightId=requested.Substring(11);lightOpen=true;lightRow=0;lightCol=0;BuildPage();}
   else if(requested!=null&&requested.StartsWith("show:catalog:")){page=5;area=1;selected=0;lightId=requested.Substring(13);lightOpen=true;catalogOpen=true;catIndex=0;catSel=0;catPage=0;catOnTabs=true;BuildPage();}
   else if(requested!=null&&requested.StartsWith("show:cover:")){page=5;area=1;selected=0;coverPopupEntity=requested.Substring(11);coverPopupSel=2;coverPopupOpen=true;BuildPage();}
@@ -1379,7 +1380,7 @@ public sealed class QuietHome : NUIApplication
    if(list.Count>0){marketQuotes.Clear();marketQuotes.AddRange(list);}
   }}catch{}
   UpdateMarketTile();
-  if(page==0&&newsMenuOpen&&!newsDetailOpen&&newsCategoryIndex==3){int previousArea=area;BuildPage();area=previousArea;if(area==8&&NewsItems(3).Count>0)selected=newsArticleSlotStart+Math.Min(newsArticleIndex,ArticleLimit()-1);else if(area==11&&quoteSlotStart>=0)selected=quoteSlotStart+Math.Min(quoteIndex,QuoteCount()-1);else{area=7;selected=newsCategorySlotStart+newsCategoryIndex;}UpdateFocus(false);}
+  if(page==0&&newsMenuOpen&&!newsDetailOpen&&newsCategoryIndex==BourseTab){int previousArea=area;BuildPage();area=previousArea;if(area==8&&NewsItems(BourseTab).Count>0)selected=newsArticleSlotStart+Math.Min(newsArticleIndex,ArticleLimit()-1);else if(area==11&&quoteSlotStart>=0)selected=quoteSlotStart+Math.Min(quoteIndex,QuoteCount()-1);else{area=7;selected=newsCategorySlotStart+newsCategoryIndex;}UpdateFocus(false);}
   WriteState("markets_received:"+marketQuotes.Count);
  }
  void BuildFactTile()
@@ -2096,7 +2097,7 @@ public sealed class QuietHome : NUIApplication
   var card=Panel(x+w/2,y+h/2,w,h,GlassFill(),30);card.PivotPoint=new Position(.5f,.5f,.5f);card.PositionUsesPivotPoint=true;
   newsTopTitle=Label(NewsButtonText(),18,0,w-36,h,20,ink,"Semibold");newsTopTitle.HorizontalAlignment=HorizontalAlignment.Center;card.Add(newsTopTitle);
   newsButtonSlotIndex=slots.Count;
-  slots.Add(new Slot{Card=card,Label=newsTopTitle,Name="Actualités",Action="news",Description="Paris · France · Monde · Bourse · Analyses",Row=-1,X=x,Y=y,W=w,H=h});
+  slots.Add(new Slot{Card=card,Label=newsTopTitle,Name="Actualités",Action="news",Description="Paris · Orléans · New York · France · Monde · Bourse · Analyses",Row=-1,X=x,Y=y,W=w,H=h});
  }
  string NewsButtonText()
  {
@@ -2163,7 +2164,7 @@ public sealed class QuietHome : NUIApplication
   quoteSlotStart=-1;
   var articles=NewsItems(newsCategoryIndex);
   var body=new List<View>();
-  bool markets=newsCategoryIndex==3&&marketQuotes.Count>0;
+  bool markets=newsCategoryIndex==BourseTab&&marketQuotes.Count>0;
   newsArticleSlotStart=slots.Count;
   if(markets)BuildMarketsBody(articles,body);
   else if(articles.Count==0){var e=Label("Les articles apparaîtront dès que le flux sera disponible.",96,280,1200,40,26,muted,"Medium");root.Add(e);}
@@ -2320,7 +2321,7 @@ public sealed class QuietHome : NUIApplication
   }
   panel.Add(Label("Pointillés : "+(quoteRange==0?"clôture de la veille":"niveau au début de la période")+" · un point par "+rangeStep[quoteRange]+" · données Yahoo Finance, parfois différées",48,ph-62,pw-96,26,17,muted,"Medium"));
  }
- int ArticleLimit(){if(newsCategoryIndex!=3||marketQuotes.Count==0)return 5;int rows=(QuoteCount()+QuotePerRow()-1)/QuotePerRow();return rows<=1?4:rows==2?3:2;}
+ int ArticleLimit(){if(newsCategoryIndex!=BourseTab||marketQuotes.Count==0)return 5;int rows=(QuoteCount()+QuotePerRow()-1)/QuotePerRow();return rows<=1?4:rows==2?3:2;}
  // ---- full article: fetched on demand by the helper, cached for the session ----
  void RequestArticle(NewsArticle article)
  {
@@ -2730,7 +2731,7 @@ public sealed class QuietHome : NUIApplication
   Press(slots[selected].Card);
   string a=slots[selected].Action;notice.Text="";
   if(a=="news"){OpenNewsMenu(0);return;}
-  if(a=="markets"){OpenNewsMenu(3);return;}
+  if(a=="markets"){OpenNewsMenu(BourseTab);return;}
   if(a=="fact"){factDetailOpen=true;BuildPage();WriteState("fact_detail_opened");return;}
   if(a=="weather"){OpenForecast();return;}
   if(a=="metro"){OpenMetroDetail();return;}
@@ -2902,7 +2903,7 @@ public sealed class QuietHome : NUIApplication
   bool m=(home||page==4)&&now-lastMetroRequest>=TimeSpan.FromMinutes(1);
   bool t=(page==0||page==4)&&now-lastTrafficRequest>=TimeSpan.FromMinutes(5);
   bool n=page==0&&now-lastNewsRequest>=TimeSpan.FromMinutes(30);
-  bool k=page==0&&now-lastMarketsRequest>=(quoteDetailOpen?TimeSpan.FromSeconds(60):TimeSpan.FromMinutes(newsMenuOpen&&newsCategoryIndex==3?2:5));
+  bool k=page==0&&now-lastMarketsRequest>=(quoteDetailOpen?TimeSpan.FromSeconds(60):TimeSpan.FromMinutes(newsMenuOpen&&newsCategoryIndex==BourseTab?2:5));
   bool np=(page==0||page==8)&&now-lastMediaRequest>=TimeSpan.FromSeconds(page==8?25:55);
   bool hubs=(page==8||briefRoot!=null||page==0&&prefWall==2)&&now-lastHubRequest>=TimeSpan.FromMinutes(plexItems.Count==0?1:10);
   bool fx=page==9&&now-lastFelixRequest>=TimeSpan.FromSeconds(110);

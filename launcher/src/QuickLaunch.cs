@@ -1118,13 +1118,17 @@ public sealed class QuickLaunch : NUIApplication {
  }
  // Free, complete articles with a photo on every item: franceinfo and France 3 (public broadcaster), 20 Minutes,
  // BFM Bourse and The Conversation (researchers' analyses). Sections with two sources are merged by date.
- static readonly string[] articleHosts={"franceinfo.fr","francetvinfo.fr","20minutes.fr","tradingsat.com","theconversation.com"};
+ static readonly string[] articleHosts={"franceinfo.fr","francetvinfo.fr","20minutes.fr","tradingsat.com","theconversation.com","magcentre.fr","gothamist.com","thecity.nyc","thecityreporter.nyc"};
+ static bool ArticleHostAllowed(string url){Uri uri;return Uri.TryCreate(url,UriKind.Absolute,out uri)&&(uri.Scheme=="https"||uri.Scheme=="http")&&articleHosts.Any(h=>uri.Host==h||uri.Host.EndsWith("."+h));}
  static NewsSummary FetchNews(){
   var result=new NewsSummary{Updated=DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture)};
   try{
    using(var client=WebClient(9)){
     var tasks=new[]{
      FetchMerged(client,"Paris",new[]{"France 3 Paris","https://france3-regions.francetvinfo.fr/paris-ile-de-france/rss","20 Minutes","https://www.20minutes.fr/feeds/rss-paris.xml"}),
+     // Orléans and around; anything about Chécy comes first
+     FetchMerged(client,"Orléans",new[]{"France 3 Loiret","https://france3-regions.francetvinfo.fr/centre-val-de-loire/loiret/rss","Magcentre","https://www.magcentre.fr/feed/"},"chécy","checy"),
+     FetchMerged(client,"New York",new[]{"Gothamist","https://gothamist.com/feed","The City","https://www.thecity.nyc/feed/"}),
      FetchMerged(client,"France",new[]{"franceinfo","https://www.francetvinfo.fr/france.rss","20 Minutes","https://www.20minutes.fr/feeds/rss-societe.xml"}),
      FetchMerged(client,"Monde",new[]{"franceinfo","https://www.francetvinfo.fr/monde.rss","20 Minutes","https://www.20minutes.fr/feeds/rss-monde.xml"}),
      FetchNewsSection(client,"Bourse","BFM Bourse","https://www.tradingsat.com/rssbourse.xml"),
@@ -1132,6 +1136,9 @@ public sealed class QuickLaunch : NUIApplication {
     };
     Task.WaitAll(tasks);
     result.Sections.AddRange(tasks.Select(task=>task.Result));
+    // No photo in the feed: take the article page's own (og:image), only on the sites articles are read from.
+    var bare=result.Sections.SelectMany(section=>section.Items).Where(item=>item.Image==""&&ArticleHostAllowed(item.Url)).Take(12).ToList();
+    Task.WaitAll(bare.Select(item=>Task.Run(()=>{try{string page=client.GetStringAsync(item.Url).GetAwaiter().GetResult();string og=WebUtility.HtmlDecode(MetaContent(page,"og:image"));if(og.StartsWith("http"))item.Image=og;}catch{}})).ToArray());
     // Thumbnails go to shared/trusted: same-author apps (Quiet Home) may read it, and Home has no network access.
     var all=result.Sections.SelectMany(section=>section.Items).Where(item=>item.Image.StartsWith("http")).ToList();
     Task.WaitAll(all.Select(item=>Task.Run(()=>{item.Image=CacheImage(client,item.Image,"news");})).ToArray());
@@ -1141,16 +1148,17 @@ public sealed class QuickLaunch : NUIApplication {
   return result;
  }
  // Two feeds in one section: newest first, and each source keeps at least one of the five places.
- static async Task<NewsSection> FetchMerged(HttpClient client,string name,string[] pairs){
+ static async Task<NewsSection> FetchMerged(HttpClient client,string name,string[] pairs,params string[] boost){
   var parts=new List<Task<NewsSection>>();
-  for(int i=0;i+1<pairs.Length;i+=2)parts.Add(FetchNewsSection(client,name,pairs[i],pairs[i+1]));
+  for(int i=0;i+1<pairs.Length;i+=2)parts.Add(FetchNewsSection(client,name,pairs[i],pairs[i+1],boost.Length>0?15:5));
   var done=await Task.WhenAll(parts);
-  var all=done.SelectMany(p=>p.Items).OrderByDescending(a=>a.Sort).ToList();
+  bool Boosted(NewsArticle a){string t=(a.Title+" "+a.Summary).ToLowerInvariant();return boost.Any(b=>t.Contains(b));}
+  var all=done.SelectMany(p=>p.Items).OrderByDescending(a=>boost.Length>0&&Boosted(a)).ThenByDescending(a=>a.Sort).ToList();
   var pick=all.Take(5).ToList();
   foreach(var p in done){if(p.Items.Count>0&&!pick.Any(a=>a.Source==p.Items[0].Source)&&pick.Count>0){pick[pick.Count-1]=p.Items.OrderByDescending(a=>a.Sort).First();}}
-  var section=new NewsSection{Name=name};section.Items.AddRange(pick.OrderByDescending(a=>a.Sort));return section;
+  var section=new NewsSection{Name=name};section.Items.AddRange(pick.OrderByDescending(a=>boost.Length>0&&Boosted(a)).ThenByDescending(a=>a.Sort));return section;
  }
- static async Task<NewsSection> FetchNewsSection(HttpClient client,string name,string source,string url){
+ static async Task<NewsSection> FetchNewsSection(HttpClient client,string name,string source,string url,int max=5){
   var section=new NewsSection{Name=name};
   try{
    using(var response=await client.GetAsync(url)){
@@ -1186,7 +1194,7 @@ public sealed class QuickLaunch : NUIApplication {
       if(summary.Length>600)summary=summary.Substring(0,597)+"…";
       if(link.Length>500)link="";
       section.Items.Add(new NewsArticle{Title=title,Summary=summary,Url=link,Published=published,Source=source,Image=image,Sort=sort});
-      if(section.Items.Count>=5)break;
+      if(section.Items.Count>=max)break;
      }
     }
    }
@@ -1276,7 +1284,7 @@ public sealed class QuickLaunch : NUIApplication {
  // ---- full article on demand: body paragraphs and subheadings, plus the large photo ----
  static string FetchArticleJson(string url){
   var blocks=new List<string>();string image="";Uri uri;
-  if(Uri.TryCreate(url,UriKind.Absolute,out uri)&&(uri.Scheme=="https"||uri.Scheme=="http")&&articleHosts.Any(h=>uri.Host==h||uri.Host.EndsWith("."+h))){
+  if(Uri.TryCreate(url,UriKind.Absolute,out uri)&&ArticleHostAllowed(url)){
    try{using(var client=WebClient(10)){
     string page=client.GetStringAsync(uri).GetAwaiter().GetResult();
     blocks=ExtractArticle(page);
@@ -1306,7 +1314,7 @@ public sealed class QuickLaunch : NUIApplication {
  }
  static List<string> ExtractArticle(string page){
   var blocks=new List<string>();string body=null;
-  foreach(var marker in new[]{"class=\"c-body","itemprop=\"articleBody\"","class=\"article__body","class=\"article-body"}){body=FindBlock(page,marker);if(body!=null)break;}
+  foreach(var marker in new[]{"class=\"c-body","itemprop=\"articleBody\"","class=\"article__body","class=\"article-body","streamfield article-body","class=\"postContent","class=\"entry-content"}){body=FindBlock(page,marker);if(body!=null)break;}
   if(body==null)return JsonLdArticle(page);
   body=Regex.Replace(body,@"<(figure|aside|script|style|button|iframe|noscript)\b.*?</\1>","",RegexOptions.Singleline);
   int total=0;
@@ -1314,7 +1322,8 @@ public sealed class QuickLaunch : NUIApplication {
    string kind=match.Groups[1].Value,inner=match.Groups[2].Value.Trim();
    if(kind=="p"&&Regex.IsMatch(inner,@"^<a\b[^>]*>.*</a>$",RegexOptions.Singleline))continue; // paragraph that is only a link to another article
    string text=CleanNewsText(inner);
-   if(text.Length<2||Regex.IsMatch(text,"^(Lire aussi|À lire aussi|Article rédigé par|Publié le|Partager)",RegexOptions.IgnoreCase))continue;
+   if(text.Length<2||Regex.IsMatch(text,"^(Lire aussi|À lire aussi|Article rédigé par|Publié le|Partager|Read more|Sign up|Subscribe)",RegexOptions.IgnoreCase))continue;
+   if(Regex.IsMatch(text,"Akismet|is a website about|nonprofit newsroom|relies on readers|Community Guidelines|newsletter|Support (our|local|independent)|make a (donation|gift)|donate today",RegexOptions.IgnoreCase))continue;
    blocks.Add(kind.StartsWith("h")?"#"+text:kind=="li"?"• "+text:text);
    total+=text.Length;if(total>16000)break;
   }
