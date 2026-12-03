@@ -426,7 +426,7 @@ public sealed class QuickLaunch : NUIApplication {
     root.Add(new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=veil});}
    panelClock=PL(DateTime.Now.ToString("HH:mm"),40,22,300,60,46,pWhite);root.Add(panelClock);
    panelDate=PL(FrenchDay(DateTime.Now.ToString("yyyy-MM-dd")),42,76,320,28,17,pSoft);root.Add(panelDate);
-   var hint=PL("←/→ onglets · ↑/↓ choisir · OK · Retour pour fermer",0,panelH-50,panelW,30,17,pFaint);hint.HorizontalAlignment=HorizontalAlignment.Center;root.Add(hint);
+   var hint=PL("←/→ onglets · ↑/↓ choisir · OK détails · OK long allumer/éteindre · Retour",0,panelH-50,panelW,30,17,pFaint);hint.HorizontalAlignment=HorizontalAlignment.Center;root.Add(hint);
    panelBody=new View{Position2D=new Position2D(0,0),Size2D=new Size2D(panelW,panelH)};root.Add(panelBody);
    panelTab=Math.Max(0,Math.Min(panelTabs.Length-1,tab));BuildPanelTab(true);
    panelWin.KeyEvent+=OnPanelKey;panelWin.Show();
@@ -580,7 +580,7 @@ public sealed class QuickLaunch : NUIApplication {
   try{
    if(panelWin!=null){IntPtr hnd=NativeWindow(panelWin);if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)ecore_wl2_window_keygrab_unset(hnd,k,0,0);panelWin.Hide();panelWin.Dispose();}
   }catch{}
-  panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
+  EndHold();panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
   if(panelHeld){panelHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
   Tlog("panel closed");
  }
@@ -590,9 +590,29 @@ public sealed class QuickLaunch : NUIApplication {
    if(it.Compact){it.Card.BackgroundColor=f?(pDark?new Color(1,1,1,.14f):new Color(0,0,0,.06f)):new Color(0,0,0,0);it.Card.Scale=new Vector3(1,1,1);continue;}
    it.Card.Scale=f?new Vector3(1.05f,1.05f,1):new Vector3(1,1,1);if(f)it.Card.RaiseToTop();}
  }
+ // OK on a room row: a short press opens the device's sheet, a long press (over 0.5 s) switches it directly.
+ Tizen.NUI.Timer panelHold;PanelItem holdItem;bool holdFired;
+ void EndHold(){panelHold?.Stop();panelHold=null;holdItem=null;holdFired=false;}
+ void QuickToggle(PanelItem it){
+  string domain=it.Kind,service;
+  if(it.Kind=="cover"){bool closed=it.State!=null&&it.State.Text=="Fermé";service=closed?"open_cover":"close_cover";}else service="toggle";
+  if(!HaActionAllowed(domain,service,it.Id))return;
+  var a=new Animation(260);a.AnimateTo(it.Card,"Scale",new Vector3(1.06f,1.06f,1));var b=new Animation(220);b.AnimateTo(it.Card,"Scale",new Vector3(1,1,1));a.Finished+=(o,e)=>{try{b.Play();}catch{}};a.Play();
+  if(it.State!=null&&it.Kind!="cover")it.State.Text="…";
+  string id=it.Id;
+  Task.Run(()=>{bool ok=HaPost("/api/services/"+domain+"/"+service,"{\"entity_id\":\""+id+"\"}");Tlog("panel hold "+domain+"."+service+" "+id+" "+ok);System.Threading.Thread.Sleep(600);panelUi.Enqueue(()=>{if(panelWin!=null&&panelTab==0&&panelLamp==null)RefreshPanelStates();});});
+ }
  void OnPanelKey(object o,Window.KeyEventArgs e){
-  if(e.Key==null||e.Key.State!=Key.StateType.Down||panelWin==null)return;
-  string k=e.Key.KeyPressedName;panelLastKey=DateTime.UtcNow;
+  if(e.Key==null||panelWin==null)return;
+  string k=e.Key.KeyPressedName;
+  if(e.Key.State==Key.StateType.Up){
+   if((k=="Return"||k=="KP_Enter")&&holdItem!=null){var it=holdItem;bool fired=holdFired;EndHold();
+    if(!fired){if(it.Kind=="light")OpenLampSheet(it);else if(it.Kind=="cover")OpenCoverSheet(it);else PanelAction(it);}}
+   return;
+  }
+  if(e.Key.State!=Key.StateType.Down)return;
+  panelLastKey=DateTime.UtcNow;
+  if((k=="Return"||k=="KP_Enter")&&holdItem!=null)return; // key repeat while held
   if(k=="XF86Back"||k=="XF86Exit"){if(panelLamp!=null)CloseLampSheet();else ClosePanel();return;}
   if(panelItems.Count==0)return;var cur=panelItems[Math.Max(0,Math.Min(panelSel,panelItems.Count-1))];
   if(cur.Kind=="tab"&&panelLamp==null&&(k=="Left"||k=="Right")){int t=panelTab+(k=="Left"?-1:1);if(t>=0&&t<panelTabs.Length){panelTab=t;BuildPanelTab(true);}return;}
@@ -608,6 +628,10 @@ public sealed class QuickLaunch : NUIApplication {
   if(k=="Left"||k=="Right"){int d=k=="Left"?-1:1;int j=panelItems.FindIndex(x=>x.Row==cur.Row&&x.Col==cur.Col+d);if(j>=0){panelSel=j;PaintPanel();}return;}
   if(k=="Up"||k=="Down"){int r=cur.Row+(k=="Up"?-1:1);var rowItems=panelItems.Where(x=>x.Row==r).ToList();
    if(rowItems.Count>0){var t=r==-1?rowItems.First(x=>x.Col==panelTab):rowItems.OrderBy(x=>Math.Abs(x.Col-cur.Col)).First();panelSel=panelItems.IndexOf(t);PaintPanel();}return;}
+  if((k=="Return"||k=="KP_Enter")&&cur.Compact&&panelLamp==null&&(cur.Kind=="light"||cur.Kind=="switch"||cur.Kind=="cover")){
+   holdItem=cur;holdFired=false;panelHold?.Stop();panelHold=new Tizen.NUI.Timer(550);
+   panelHold.Tick+=(o2,e2)=>{if(holdItem!=null&&!holdFired){holdFired=true;QuickToggle(holdItem);}return false;};panelHold.Start();return;
+  }
   if((k=="Return"||k=="KP_Enter")&&cur.Kind!="tab"){if(cur.Kind.StartsWith("lamp:"))LampAction(cur);else if(cur.Kind.StartsWith("cover:"))CoverAction(cur);else if(cur.Kind=="cover")OpenCoverSheet(cur);else if(cur.Kind=="light")OpenLampSheet(cur);else if(cur.Kind.Contains(":"))PanelSetting(cur);else PanelAction(cur);}
  }
  void PanelAction(PanelItem it){
@@ -859,19 +883,20 @@ public sealed class QuickLaunch : NUIApplication {
  }
  void ApplyRemap(){
   try{
-   if(remap.Count>0&&keyWin==null){
+   if(keyWin==null){
     keyWin=new Window("BelAirKeys",new Rectangle(0,0,1,1),true);keyWin.BackgroundColor=new Color(0,0,0,0);keyWin.SetAcceptFocus(false);
     keyWin.KeyEvent+=OnRemapKey;
     keyWin.Show();
    }
    if(keyWin!=null){
     IntPtr h=NativeWindow(keyWin);if(h==IntPtr.Zero){Tlog("remap no native window");return;}
-    foreach(var k in grabbed.ToList())if(!remap.ContainsKey(k)){ecore_wl2_window_keygrab_unset(h,k,0,0);grabbed.Remove(k);Tlog("remap release "+k);}
+    if(!grabbed.Contains("XF86Home")){bool hk=ecore_wl2_window_keygrab_set(h,"XF86Home",0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(h,"XF86Home",0,0,0,grabExclusive);if(hk)grabbed.Add("XF86Home");Tlog("home key grab "+(hk?"ok":"refused"));}
+    foreach(var k in grabbed.ToList())if(k!="XF86Home"&&!remap.ContainsKey(k)){ecore_wl2_window_keygrab_unset(h,k,0,0);grabbed.Remove(k);Tlog("remap release "+k);}
     foreach(var k in remap.Keys)if(!grabbed.Contains(k)){
      bool ok=ecore_wl2_window_keygrab_set(h,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(h,k,0,0,0,grabExclusive);
      if(ok)grabbed.Add(k);Tlog("remap grab "+k+" "+(ok?"ok":"refused"));}
    }
-   bool want=remap.Count>0;
+   bool want=true; // the Home key is always held for BelAir OS
    if(want&&!remapHeld){remapHeld=true;System.Threading.Interlocked.Increment(ref haBusy);KeepWarm();}
    else if(!want&&remapHeld){remapHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
    try{File.WriteAllText("/tmp/belair-remap.txt",DateTime.Now.ToString("o")+"\nrules="+remap.Count+"\ngrabbed="+string.Join(",",grabbed)+"\n");}catch{}
@@ -879,7 +904,9 @@ public sealed class QuickLaunch : NUIApplication {
  }
  void OnRemapKey(object o,Window.KeyEventArgs e){
   if(e.Key==null||e.Key.State!=Key.StateType.Down)return;
-  string k=e.Key.KeyPressedName,act;if(!remap.TryGetValue(k,out act))return;
+  string k=e.Key.KeyPressedName,act;
+  if(k=="XF86Home"){Tlog("home key -> BelAir OS");if(panelWin!=null)ClosePanel();LaunchApp("com.samsung.tv.bixby-promotion");return;}
+  if(!remap.TryGetValue(k,out act))return;
   Tlog("remap "+k+" -> "+act);RunRemap(act);
  }
  static void RunRemap(string act){
