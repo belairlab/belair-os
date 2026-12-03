@@ -491,14 +491,29 @@ public sealed class QuickLaunch : NUIApplication {
   if((DateTime.UtcNow-areasAsked).TotalSeconds>20){areasAsked=DateTime.UtcNow;var ids=items.Select(d=>d[1]).ToList();int tab=panelTab;
    Task.Run(()=>{if(FetchAreas(ids))panelUi.Enqueue(()=>{if(panelWin!=null&&panelTab==tab&&panelLamp==null){string keep=panelSel>=0&&panelSel<panelItems.Count?panelItems[panelSel].Id:null;BuildPanelTab(false);int j=panelItems.FindIndex(x=>x.Id==keep);if(j>=0){panelSel=j;PaintPanel();}}});});}
   var rooms=items.Select(d=>RoomOf(d[2],d[1])).Distinct().OrderBy(r=>{int i=Array.IndexOf(roomOrder,r);return i<0?(r=="Autres"?100:50):i;}).ThenBy(r=>r).ToList();
-  int gap=14,cw=(w-80-gap)/2,rh=44,top=112;int[] colY={top,top};
+  int gap=14,cw=(w-80-gap)/2,rh=44,top=112;
+  // scenes row: Home Assistant scenes plus "Tamisé" (living room and kitchen at minimum, orange lamp off)
+  var scenes=defs.Where(d=>d[0]=="scene").Select(d=>new[]{"scene",d[1],d[2]}).ToList();scenes.Add(new[]{"dim","dim","Tamisé"});
+  {int n=scenes.Count,sw=(w-80-(n-1)*10)/n;
+   for(int i=0;i<n;i++){var sc=scenes[i];var it=new PanelItem{Kind=sc[0],Id=sc[1],Name=sc[2],Col=10+i,Y=top};
+    string glyph=sc[1].Contains("bonjour")?"☀":sc[1].Contains("nuit")?"☾":sc[1].Contains("film")?"▶":sc[1].Contains("pause")?"❚❚":"◐";
+    it.Card=new View{Position2D=new Position2D(40+i*(sw+10),top),Size2D=new Size2D(sw,56),CornerRadius=new Vector4(18,18,18,18),BackgroundColor=pDark?new Color(.10f,.10f,.12f,.90f):new Color(1,1,1,.92f)};
+    var lb=PL(glyph+"  "+sc[2],0,0,sw,56,17,pWhite);lb.HorizontalAlignment=HorizontalAlignment.Center;it.Card.Add(lb);
+    panelBody.Add(it.Card);panelItems.Add(it);}
+   top+=56+14;}
+  int[] colY={top,top};
   var cardBg=pDark?new Color(.10f,.10f,.12f,.90f):new Color(1,1,1,.92f);
   foreach(var room in rooms){
    var list=items.Where(d=>RoomOf(d[2],d[1])==room).OrderBy(d=>d[0]=="cover"?1:0).ToList();
    int col=colY[0]<=colY[1]?0:1,x=40+col*(cw+gap),y=colY[col],h=50+list.Count*rh+10;
    var card=new View{Position2D=new Position2D(x,y),Size2D=new Size2D(cw,h),CornerRadius=new Vector4(24,24,24,24),BackgroundColor=cardBg,BorderlineWidth=1,BorderlineColor=pDark?new Color(1,1,1,.10f):new Color(0,0,0,.06f)};
    panelBody.Add(card);
-   card.Add(PL(room,18,8,cw-36,36,22,pWhite));
+   // header row: the room's name and an on/off switch for all its lamps and plugs
+   var head=new PanelItem{Kind="room",Id=room,Name=room,Col=col,Y=y,Compact=true};
+   head.Card=new View{Position2D=new Position2D(8,6),Size2D=new Size2D(cw-16,40),CornerRadius=new Vector4(14,14,14,14),BackgroundColor=new Color(0,0,0,0)};
+   head.Card.Add(PL(room,10,0,cw-150,40,22,pWhite));
+   head.State=PL("…",cw-16-130,0,120,40,15,pSoft);head.State.HorizontalAlignment=HorizontalAlignment.End;head.Card.Add(head.State);
+   card.Add(head.Card);if(list.Any(d=>d[0]!="cover"))panelItems.Add(head);
    for(int i=0;i<list.Count;i++){var d=list[i];bool cover=d[0]=="cover";int ry=50+i*rh;
     var it=new PanelItem{Kind=d[0],Id=d[1],Name=d[2],Col=col,Y=y+ry,Compact=true};
     it.Card=new View{Position2D=new Position2D(8,ry),Size2D=new Size2D(cw-16,rh-4),CornerRadius=new Vector4(14,14,14,14),BackgroundColor=new Color(0,0,0,0)};
@@ -593,6 +608,28 @@ public sealed class QuickLaunch : NUIApplication {
  // OK on a room row: a short press opens the device's sheet, a long press (over 0.5 s) switches it directly.
  Tizen.NUI.Timer panelHold;PanelItem holdItem;bool holdFired;
  void EndHold(){panelHold?.Stop();panelHold=null;holdItem=null;holdFired=false;}
+ List<PanelItem> RoomDevices(string room){return panelItems.Where(x=>x.Compact&&(x.Kind=="light"||x.Kind=="switch")&&RoomOf(x.Name,x.Id)==room).ToList();}
+ void PaintRoomHeaders(){
+  foreach(var h in panelItems.Where(x=>x.Kind=="room")){var devs=RoomDevices(h.Id);bool anyOn=devs.Any(d=>d.Dot!=null&&d.State!=null&&d.State.Text!="Éteinte"&&d.State.Text!="…"&&d.State.Text!="Hors ligne");
+   h.State.Text=anyOn?"Tout éteindre":"Tout allumer";h.State.TextColor=anyOn?new Color(1f,.80f,.45f,1):pSoft;}
+ }
+ void RoomToggle(PanelItem h){
+  var devs=RoomDevices(h.Id);bool anyOn=h.State!=null&&h.State.Text=="Tout éteindre";string svc=anyOn?"turn_off":"turn_on";
+  var calls=devs.Where(d=>HaActionAllowed(d.Kind,svc,d.Id)).Select(d=>new[]{d.Kind,d.Id}).ToList();
+  var a=new Animation(220);a.AnimateTo(h.Card,"Scale",new Vector3(.96f,.96f,1));a.Finished+=(o,e)=>{if(panelWin!=null)PaintPanel();};a.Play();
+  h.State.Text=anyOn?"Extinction…":"Allumage…";
+  Task.Run(()=>{foreach(var c in calls)HaPost("/api/services/"+c[0]+"/"+svc,"{\"entity_id\":\""+c[1]+"\"}");Tlog("panel room "+h.Id+" "+svc+" "+calls.Count);System.Threading.Thread.Sleep(700);panelUi.Enqueue(()=>{if(panelWin!=null&&panelTab==0&&panelLamp==null)RefreshPanelStates();});});
+ }
+ // "Tamisé": every lamp of the living room and the kitchen at its minimum, the orange lamp off.
+ void DimScene(PanelItem it){
+  var lamps=panelItems.Where(x=>x.Compact&&x.Kind=="light"&&(RoomOf(x.Name,x.Id)=="Salon"||RoomOf(x.Name,x.Id)=="Cuisine")).Select(x=>x.Id).ToList();
+  var orange=panelItems.Where(x=>x.Compact&&(x.Kind=="switch"||x.Kind=="light")&&x.Label!=null&&x.Label.Text.ToLowerInvariant().Contains("orange")).Select(x=>new[]{x.Kind,x.Id}).ToList();
+  var a=new Animation(220);a.AnimateTo(it.Card,"Scale",new Vector3(.95f,.95f,1));a.Finished+=(o,e)=>{if(panelWin!=null)PaintPanel();};a.Play();
+  Task.Run(()=>{
+   foreach(var o in orange)if(HaActionAllowed(o[0],"turn_off",o[1]))HaPost("/api/services/"+o[0]+"/turn_off","{\"entity_id\":\""+o[1]+"\"}");
+   foreach(var id in lamps)if(!orange.Any(o=>o[1]==id)&&HaActionAllowed("light","turn_on",id))HaPost("/api/services/light/turn_on","{\"entity_id\":\""+id+"\",\"brightness_pct\":1}");
+   Tlog("panel dim lamps="+lamps.Count+" orange="+orange.Count);System.Threading.Thread.Sleep(800);panelUi.Enqueue(()=>{if(panelWin!=null&&panelTab==0&&panelLamp==null)RefreshPanelStates();});});
+ }
  void QuickToggle(PanelItem it){
   string domain=it.Kind,service;
   if(it.Kind=="cover"){bool closed=it.State!=null&&it.State.Text=="Fermé";service=closed?"open_cover":"close_cover";}else service="toggle";
@@ -619,15 +656,20 @@ public sealed class QuickLaunch : NUIApplication {
   if(cur.Kind.StartsWith("slider:")&&(k=="Left"||k=="Right")){PanelSlider(cur,k=="Left"?-1:1);return;}
   if(cur.Y>=0&&(k=="Up"||k=="Down"||k=="Left"||k=="Right")){
    PanelItem best=null;
-   if(k=="Up"||k=="Down"){bool up=k=="Up";best=panelItems.Where(x=>x.Y>=0&&x.Col==cur.Col&&(up?x.Y<cur.Y:x.Y>cur.Y)).OrderBy(x=>Math.Abs(x.Y-cur.Y)).FirstOrDefault();
-    if(best==null&&up){int t=panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab);if(t>=0){panelSel=t;PaintPanel();}return;}}
+   if(k=="Up"||k=="Down"){bool up=k=="Up";
+    if(cur.Col>=10){if(up){int t=panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab);if(t>=0){panelSel=t;PaintPanel();}return;}
+     int c0=(cur.Col-10)<(panelItems.Count(x=>x.Col>=10)+1)/2?0:1;best=panelItems.Where(x=>x.Y>=0&&x.Col==c0).OrderBy(x=>x.Y).FirstOrDefault();}
+    else{best=panelItems.Where(x=>x.Y>=0&&x.Col==cur.Col&&(up?x.Y<cur.Y:x.Y>cur.Y)).OrderBy(x=>Math.Abs(x.Y-cur.Y)).FirstOrDefault();
+     if(best==null&&up){var sc=panelItems.Where(x=>x.Col>=10).ToList();if(sc.Count>0)best=cur.Col==0?sc.First():sc.Last();else{int t=panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab);if(t>=0){panelSel=t;PaintPanel();}return;}}}}
    else{int c=cur.Col+(k=="Left"?-1:1);best=panelItems.Where(x=>x.Y>=0&&x.Col==c).OrderBy(x=>Math.Abs(x.Y-cur.Y)).FirstOrDefault();}
    if(best!=null){panelSel=panelItems.IndexOf(best);PaintPanel();}return;
   }
-  if(cur.Kind=="tab"&&k=="Down"&&panelTab==0&&panelLamp==null){var first=panelItems.Where(x=>x.Y>=0).OrderBy(x=>x.Col).ThenBy(x=>x.Y).FirstOrDefault();if(first!=null){panelSel=panelItems.IndexOf(first);PaintPanel();}return;}
+  if(cur.Kind=="tab"&&k=="Down"&&panelTab==0&&panelLamp==null){var first=panelItems.Where(x=>x.Y>=0).OrderBy(x=>x.Y).ThenBy(x=>x.Col).FirstOrDefault();if(first!=null){panelSel=panelItems.IndexOf(first);PaintPanel();}return;}
   if(k=="Left"||k=="Right"){int d=k=="Left"?-1:1;int j=panelItems.FindIndex(x=>x.Row==cur.Row&&x.Col==cur.Col+d);if(j>=0){panelSel=j;PaintPanel();}return;}
   if(k=="Up"||k=="Down"){int r=cur.Row+(k=="Up"?-1:1);var rowItems=panelItems.Where(x=>x.Row==r).ToList();
    if(rowItems.Count>0){var t=r==-1?rowItems.First(x=>x.Col==panelTab):rowItems.OrderBy(x=>Math.Abs(x.Col-cur.Col)).First();panelSel=panelItems.IndexOf(t);PaintPanel();}return;}
+  if((k=="Return"||k=="KP_Enter")&&cur.Kind=="room"){RoomToggle(cur);return;}
+  if((k=="Return"||k=="KP_Enter")&&cur.Kind=="dim"){DimScene(cur);return;}
   if((k=="Return"||k=="KP_Enter")&&cur.Compact&&panelLamp==null&&(cur.Kind=="light"||cur.Kind=="switch"||cur.Kind=="cover")){
    holdItem=cur;holdFired=false;panelHold?.Stop();panelHold=new Tizen.NUI.Timer(550);
    panelHold.Tick+=(o2,e2)=>{if(holdItem!=null&&!holdFired){holdFired=true;QuickToggle(holdItem);}return false;};panelHold.Start();return;
@@ -648,7 +690,7 @@ public sealed class QuickLaunch : NUIApplication {
     if(doc.RootElement.TryGetProperty("attributes",out var at)){
      if(at.TryGetProperty("current_position",out var cp)&&cp.ValueKind==JsonValueKind.Number)pos=cp.GetInt32();
      if(at.TryGetProperty("brightness",out var b)&&b.ValueKind==JsonValueKind.Number)bri=(int)Math.Round(b.GetDouble()*100/255);}
-    var target=it;panelUi.Enqueue(()=>{if(panelWin==null||!panelItems.Contains(target))return;PaintTile(target,st,pos,bri);});}
+    var target=it;panelUi.Enqueue(()=>{if(panelWin==null||!panelItems.Contains(target))return;PaintTile(target,st,pos,bri);PaintRoomHeaders();});}
   }catch{}}});
  }
  // Maison-page look: a lit lamp is a warm tile with dark text; a shutter fills with its opening.
