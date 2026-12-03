@@ -2775,7 +2775,7 @@ public sealed class QuietHome : NUIApplication
   if(a.StartsWith("ha_lamp:")){ToggleLamp(a.Substring(8));return;}
   if(a=="picturemode"){OpenPicture();return;}
   if(a=="config"){OpenConfig();return;}
-  if(a=="cc"){OpenControlCenter();return;}
+  if(a=="cc"){OpenPanelSettings();return;}
   if(a=="controllers"){Launch("org.tizen.menu","add-bluetooth-keyboard");return;}
   if(a=="network"){Launch("org.tizen.menu","networksettings");return;}
   if(a=="volume"||a=="brightness"||a=="contrast"){RefreshSettings();if(a!="volume"&&!CanEdit(a)){ShowError((a=="brightness"?"Luminosité":"Contraste")+" indisponible sur cette entrée.");return;}editing=a;UpdateFocus();return;}
@@ -2986,7 +2986,15 @@ public sealed class QuietHome : NUIApplication
   foreach(var a in library)if(!a.Utility)l.Add(new[]{"app:"+a.Id,a.Name});
   return l;
  }
- string RemapName(string action){if(string.IsNullOrEmpty(action))return "Par défaut";if(action.StartsWith("atv:"))return "Apple TV · "+action.Substring(4);foreach(var c in RemapChoices())if(c[0]==action)return c[1];return action.StartsWith("app:")?action.Substring(4):action;}
+ string RemapName(string action){if(string.IsNullOrEmpty(action))return "Par défaut";if(action=="panel")return "Panneau Maison";if(action.StartsWith("atv:"))return "Apple TV · "+action.Substring(4);foreach(var c in RemapChoices())if(c[0]==action)return c[1];return action.StartsWith("app:")?action.Substring(4):action;}
+ // The home-control panel shown over any source by the helper: scenes, lamps and shutters as Home names them.
+ string PanelText(){
+  var l=new List<string>();
+  for(int i=0;i<haSceneId.Length;i++)l.Add("scene|"+haSceneId[i]+"|"+haSceneName[i]);
+  for(int i=0;i<haLampId.Length&&i<haLampName.Length;i++)l.Add(haLampId[i].Split('.')[0]+"|"+haLampId[i]+"|"+haLampName[i]);
+  for(int i=0;i<haCoverId.Length;i++)l.Add("cover|"+haCoverId[i]+"|"+haCoverName[i]);
+  return string.Join("\n",l);
+ }
  string RemapText(){return remapRules.Count==0?"-":string.Join("\n",remapRules.Select(kv=>kv.Key+"="+kv.Value));}
  string ConfigSummary(){int n=remapRules.Count;return n==0?"Réglages":n+" raccourci"+(n>1?"s":"");}
  void OpenConfig(){configOpen=true;configSlideIn=true;configClosing=false;configRow=0;configNote="";SendConfig(null,true);BuildPage();}
@@ -3144,6 +3152,12 @@ public sealed class QuietHome : NUIApplication
   if(id=="volume")return currentVolume<0?0:currentVolume/100f;
   double n;if(!double.TryParse(SettingValue(id),NumberStyles.Float,CultureInfo.InvariantCulture,out n))return 0;
   var r=levelRange.TryGetValue(id,out var v)?v:new[]{0d,50d};return (float)Math.Max(0,Math.Min(1,(n-r[0])/(r[1]-r[0])));
+ }
+ // The settings button opens the helper's panel (works over any source) on its Réglages tab.
+ void OpenPanelSettings(){
+  IntPtr c;int r=app_control_create(out c);
+  if(r==0){try{r=app_control_set_app_id(c,"com.samsung.tv.quicklaunch");if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_toggle","1");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_tab","3");if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);}finally{app_control_destroy(c);}}
+  if(r!=0)OpenControlCenter();WriteState("panel_settings:"+r);
  }
  void OpenControlCenter(){RefreshSettings();ccOpen=true;ccSlideIn=true;ccClosing=false;ccSel=0;BuildPage();WriteState("control_center");}
  void CloseControlCenter(Action then=null)
@@ -3362,7 +3376,7 @@ public sealed class QuietHome : NUIApplication
    var atv=atvApps.FirstOrDefault(a=>a.ToLowerInvariant().Contains(m));var tv=library.FirstOrDefault(a=>!a.Utility&&a.Name.ToLowerInvariant().Contains(m));
    if(atv!=null||tv!=null){H("SUGGÉRÉ");if(atv!=null)I("atv:"+atv,"Apple TV · "+atv);if(tv!=null)I("app:"+tv.Id,"TV · "+tv.Name);}
   }
-  H("GÉNÉRAL");I("","Par défaut (fonction Samsung)");I("none","Ne rien faire");I("home","Accueil BelAir OS");
+  H("GÉNÉRAL");I("","Par défaut (fonction Samsung)");I("panel","Panneau Maison (par-dessus tout)");I("none","Ne rien faire");I("home","Accueil BelAir OS");
   if(atvApps.Count>0){H("APPS DE L’APPLE TV · HDMI 1");foreach(var a in atvApps)I("atv:"+a,a);}
   else{H("APPS DE L’APPLE TV");l.Add(new[]{"","Chargement depuis Home Assistant…","h"});}
   H("APPS DE LA TV");foreach(var a in library)if(!a.Utility)I("app:"+a.Id,a.Name);
@@ -4479,6 +4493,7 @@ public sealed class QuietHome : NUIApplication
    if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");
    if(r==0)r=app_control_add_extra_data(c,"quiet_watch","1");
    if(r==0)r=app_control_add_extra_data(c,"quiet_remap",RemapText());
+   if(r==0)r=app_control_add_extra_data(c,"quiet_panel",PanelText());
    if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);
   }finally{app_control_destroy(c);}}
  }

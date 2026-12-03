@@ -363,6 +363,376 @@ public sealed class QuickLaunch : NUIApplication {
    Tlog("toast "+mode+" set="+a+","+b+","+c+" post="+r);
   }catch(Exception x){Tlog("toast fail "+x.GetType().Name+" "+x.Message);}
  }
+ // ---- Panneau Maison: a window over any source, Apple TV included, with three tabs: Maison (scenes, lamps,
+ // shutters), Métro (next trains both ways) and Météo. A remote shortcut opens it; while it is open the arrows,
+ // OK and Back are grabbed for it, then given back. Home items come from Home. ----
+ sealed class PanelItem { public string Kind,Id,Name; public View Card,Dot; public TextLabel State,Label; public int Row,Col; }
+ static QuickLaunch self;
+ TextLabel panelClock,panelDate;Window panelWin;View panelBody;readonly List<PanelItem> panelItems=new List<PanelItem>();int panelSel,panelTab;Tizen.NUI.Timer panelTimer;DateTime panelLastKey;bool panelHeld;
+ readonly System.Collections.Concurrent.ConcurrentQueue<Action> panelUi=new System.Collections.Concurrent.ConcurrentQueue<Action>();
+ static readonly string[] panelKeys={"Up","Down","Left","Right","Return","KP_Enter","XF86Back","XF86Exit"};
+ static readonly string[] panelTabs={"Maison","Métro","Météo","Réglages"};
+ const int panelW=780,panelH=1000;
+ static string PanelFile(){return System.IO.Path.Combine(SharedDir("config"),"panel.txt");}
+ static void SavePanel(string text){try{if(!string.IsNullOrEmpty(text)&&text.Contains("|"))File.WriteAllText(PanelFile(),text);}catch{}}
+ List<string[]> PanelDefs(){
+  var l=new List<string[]>();
+  try{foreach(var line in File.ReadAllLines(PanelFile())){var p=line.Split('|');if(p.Length==3&&Regex.IsMatch(p[0],"^(scene|light|switch|cover)$")&&Regex.IsMatch(p[1],@"^[a-z_]+\.[a-z0-9_]+$"))l.Add(p);}}catch{}
+  return l;
+ }
+ static TextLabel PL(string t,int x,int y,int w,int h,float size,Color c){return new TextLabel{Text=t,Position2D=new Position2D(x,y),Size2D=new Size2D(w,h),PixelSize=size,TextColor=c,VerticalAlignment=VerticalAlignment.Center};}
+ static readonly Color pWhite=new Color(1,1,1,1),pSoft=new Color(1,1,1,.62f),pFaint=new Color(1,1,1,.45f),pTile=new Color(1,1,1,.08f);
+ void TogglePanel(int tab=0){if(panelWin!=null&&panelTab==tab)ClosePanel();else if(panelWin!=null){panelTab=tab;BuildPanelTab(true);}else OpenPanel(tab);}
+ void OpenPanel(int tab=0){
+  try{
+   panelWin=new Window("BelAirPanel",new Rectangle(1920-panelW-40,40,panelW,panelH),true);
+   panelWin.Type=WindowType.Notification;panelWin.SetNotificationLevel(NotificationLevel.High);panelWin.SetAcceptFocus(false);
+   panelWin.BackgroundColor=new Color(0,0,0,0);
+   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=new Color(.07f,.08f,.12f,.94f),CornerRadius=new Vector4(40,40,40,40),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.16f)};
+   panelWin.Add(root);
+   panelClock=PL(DateTime.Now.ToString("HH:mm"),40,22,300,60,46,pWhite);root.Add(panelClock);
+   panelDate=PL(FrenchDay(DateTime.Now.ToString("yyyy-MM-dd")),42,76,320,28,17,pSoft);root.Add(panelDate);
+   var hint=PL("←/→ onglets · ↑/↓ choisir · OK · Retour pour fermer",0,panelH-50,panelW,30,17,pFaint);hint.HorizontalAlignment=HorizontalAlignment.Center;root.Add(hint);
+   panelBody=new View{Position2D=new Position2D(0,0),Size2D=new Size2D(panelW,panelH)};root.Add(panelBody);
+   panelTab=Math.Max(0,Math.Min(panelTabs.Length-1,tab));BuildPanelTab(true);
+   panelWin.KeyEvent+=OnPanelKey;panelWin.Show();
+   IntPtr hnd=NativeWindow(panelWin);int grabbedKeys=0;
+   if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)if(ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabExclusive))grabbedKeys++;
+   panelLastKey=DateTime.UtcNow;
+   if(!panelHeld){panelHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
+   panelTimer=new Tizen.NUI.Timer(150);panelTimer.Tick+=(o,e)=>{while(panelUi.TryDequeue(out var a))try{a();}catch{}if(panelClock!=null){string hm=DateTime.Now.ToString("HH:mm");if(panelClock.Text!=hm){panelClock.Text=hm;panelDate.Text=FrenchDay(DateTime.Now.ToString("yyyy-MM-dd"));}}if(panelWin!=null&&(DateTime.UtcNow-panelLastKey).TotalSeconds>45){ClosePanel();return false;}return panelWin!=null;};panelTimer.Start();
+   Tlog("panel open keys="+grabbedKeys);
+  }catch(Exception x){Tlog("panel fail "+x.GetType().Name+" "+x.Message);ClosePanel();}
+ }
+ // Rebuilds the tab row and the content of the current tab; focus starts on the tab row.
+ void BuildPanelTab(bool focusTabs){
+  panelLamp=null;
+  while(panelBody.ChildCount>0){var c=panelBody.GetChildAt(0);panelBody.Remove(c);c.Dispose();}
+  panelItems.Clear();
+  int tx=panelW-40;
+  for(int i=panelTabs.Length-1;i>=0;i--){int tw=40+panelTabs[i].Length*14;tx-=tw;
+   bool act=i==panelTab;var t=new View{Position2D=new Position2D(tx,32),Size2D=new Size2D(tw,48),CornerRadius=new Vector4(24,24,24,24),BackgroundColor=act?new Color(1,1,1,.92f):pTile};
+   var l=PL(panelTabs[i],0,0,tw,48,20,act?new Color(.07f,.08f,.12f,1):pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;t.Add(l);panelBody.Add(t);
+   panelItems.Add(new PanelItem{Kind="tab",Id=i.ToString(),Name=panelTabs[i],Card=t,Row=-1,Col=i});tx-=12;}
+  if(panelTab==0)BuildHomeTab();else if(panelTab==1)BuildMetroTab();else if(panelTab==2)BuildWeatherTab();else BuildSettingsTab();
+  panelSel=focusTabs?panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab):Math.Max(0,panelItems.FindIndex(x=>x.Kind!="tab"));
+  PaintPanel();
+ }
+ void BuildHomeTab(){
+  var defs=PanelDefs();int y=124,row=0,w=panelW;
+  if(defs.Count==0){panelBody.Add(PL("Ouvrez BelAir OS une fois pour charger la maison.",40,140,w-80,40,22,pSoft));return;}
+  void Header(string t){panelBody.Add(PL(t,42,y,600,26,17,pFaint));y+=32;}
+  var scenes=defs.Where(d=>d[0]=="scene").ToList();var lamps=defs.Where(d=>d[0]=="light"||d[0]=="switch").ToList();var covers=defs.Where(d=>d[0]=="cover").ToList();
+  if(scenes.Count>0){Header("SCÈNES");int n=scenes.Count,cw=(w-80-(n-1)*12)/n;
+   for(int i=0;i<n;i++){var it=new PanelItem{Kind="scene",Id=scenes[i][1],Name=scenes[i][2],Row=row,Col=i};
+    string glyph=it.Id.Contains("bonjour")?"☀":it.Id.Contains("nuit")?"☾":it.Id.Contains("film")?"▶":it.Id.Contains("pause")?"❚❚":"✦";
+    var tint=it.Id.Contains("bonjour")?new Color(1f,.62f,.30f,.28f):it.Id.Contains("nuit")?new Color(.45f,.35f,1f,.28f):it.Id.Contains("film")?new Color(1f,.25f,.35f,.28f):new Color(.2f,.75f,.8f,.28f);
+    it.Card=new View{Position2D=new Position2D(40+i*(cw+12),y),Size2D=new Size2D(cw,84),CornerRadius=new Vector4(22,22,22,22),BackgroundColor=tint};
+    var g=PL(glyph,16,8,40,36,24,pWhite);it.Card.Add(g);
+    it.Card.Add(PL(it.Name,16,44,cw-24,32,20,pWhite));panelBody.Add(it.Card);panelItems.Add(it);}
+   y+=84+18;row++;}
+  if(lamps.Count>0){Header("LUMIÈRES");int cw=(w-80-12)/2;
+   for(int i=0;i<lamps.Count;i++){int c=i%2;if(i>0&&c==0){y+=56+10;row++;}
+    var it=new PanelItem{Kind=lamps[i][0],Id=lamps[i][1],Name=lamps[i][2],Row=row,Col=c};
+    it.Card=new View{Position2D=new Position2D(40+c*(cw+12),y),Size2D=new Size2D(cw,56),CornerRadius=new Vector4(18,18,18,18),BackgroundColor=pTile};
+    it.Dot=new View{Position2D=new Position2D(14,14),Size2D=new Size2D(28,28),CornerRadius=new Vector4(14,14,14,14),BackgroundColor=new Color(1,1,1,.18f)};it.Card.Add(it.Dot);
+    it.Label=PL(it.Name,52,4,cw-60,28,18,pWhite);it.Card.Add(it.Label);
+    it.State=PL("…",52,28,cw-60,24,15,pSoft);it.Card.Add(it.State);
+    panelBody.Add(it.Card);panelItems.Add(it);}
+   y+=56+18;row++;}
+  if(covers.Count>0){Header("VOLETS");int cw=(w-80-12)/2;
+   for(int i=0;i<covers.Count;i++){int c=i%2;if(i>0&&c==0){y+=56+10;row++;}
+    var it=new PanelItem{Kind="cover",Id=covers[i][1],Name=covers[i][2],Row=row,Col=c};
+    it.Card=new View{Position2D=new Position2D(40+c*(cw+12),y),Size2D=new Size2D(cw,56),CornerRadius=new Vector4(18,18,18,18),BackgroundColor=pTile,ClippingMode=ClippingModeType.ClipChildren};
+    it.Dot=new View{Size2D=new Size2D(0,56),BackgroundColor=new Color(.56f,.94f,.70f,.22f)};it.Card.Add(it.Dot);
+    it.Label=PL(it.Name,18,4,cw-36,28,18,pWhite);it.Card.Add(it.Label);
+    it.State=PL("…",18,28,cw-36,24,15,pSoft);it.Card.Add(it.State);
+    panelBody.Add(it.Card);panelItems.Add(it);}}
+  RefreshPanelStates();
+ }
+ void BuildMetroTab(){
+  var info=PL("Chargement…",40,120,panelW-80,40,22,pSoft);panelBody.Add(info);int tab=panelTab;
+  Task.Run(()=>{MetroSummary m=null;try{m=FetchMetro();}catch{}
+   panelUi.Enqueue(()=>{if(panelWin==null||panelTab!=tab)return;info.Text="";
+    if(m==null||!m.Available||m.Next.Count==0){info.Text="Prochains passages indisponibles.";return;}
+    var badge=new View{Position2D=new Position2D(40,122),Size2D=new Size2D(40,40),CornerRadius=new Vector4(20,20,20,20),BackgroundColor=new Color(.43f,.79f,.59f,1)};var bl=PL("6",0,0,40,40,22,new Color(.05f,.1f,.08f,1));bl.HorizontalAlignment=HorizontalAlignment.Center;badge.Add(bl);panelBody.Add(badge);
+    panelBody.Add(PL("Bel-Air · prochains passages",94,122,600,40,22,pWhite));
+    int y=184;
+    foreach(var g in m.Next.GroupBy(d=>d.Destination).Take(2)){
+     var card=new View{Position2D=new Position2D(40,y),Size2D=new Size2D(panelW-80,170),CornerRadius=new Vector4(24,24,24,24),BackgroundColor=pTile};
+     card.Add(PL("→ "+g.Key,26,16,panelW-140,36,26,pWhite));
+     var first=g.First();card.Add(PL(first.AtStop?"À quai":first.Minutes<=0?"< 1 min":first.Minutes+" min",26,58,320,70,56,pWhite));
+     if(first.Time!=""){var tl=PL("à "+first.Time,panelW-80-220,70,200,50,30,pSoft);tl.HorizontalAlignment=HorizontalAlignment.End;card.Add(tl);}
+     var next=string.Join(" · ",g.Skip(1).Take(2).Select(d=>d.Minutes+" min"+(d.Time!=""?" ("+d.Time+")":"")));
+     card.Add(PL((next!=""?"puis "+next:"")+(first.Realtime?"":" · horaire théorique"),26,124,panelW-140,30,19,pSoft));
+     panelBody.Add(card);y+=190;}
+    DateTimeOffset up;string when=DateTimeOffset.TryParse(m.Updated,CultureInfo.InvariantCulture,DateTimeStyles.None,out up)?up.ToLocalTime().ToString("HH:mm"):DateTime.Now.ToString("HH:mm");
+    panelBody.Add(PL("Mis à jour à "+when,42,y+4,600,28,17,pFaint));});});
+ }
+ void BuildWeatherTab(){
+  var info=PL("Chargement…",40,120,panelW-80,40,22,pSoft);panelBody.Add(info);int tab=panelTab;
+  Task.Run(()=>{WeatherSummary wsum=null;try{wsum=FetchWeather();}catch{}
+   panelUi.Enqueue(()=>{if(panelWin==null||panelTab!=tab)return;info.Text="";
+    if(wsum==null||wsum.Temperature=="--°"){info.Text="Météo indisponible.";return;}
+    panelBody.Add(PL("MÉTÉO · PARIS",42,112,600,28,18,pFaint));
+    panelBody.Add(PL(WeatherGlyph(wsum.Code),40,150,110,100,72,pWhite));
+    panelBody.Add(PL(wsum.Temperature,160,146,200,110,96,pWhite));
+    panelBody.Add(PL(wsum.Condition,380,160,panelW-420,40,28,pWhite));
+    panelBody.Add(PL((wsum.High!=""?"Max "+wsum.High:"")+(wsum.Low!=""?" · Min "+wsum.Low:""),380,204,panelW-420,32,21,pSoft));
+    int y=280,n=Math.Min(6,wsum.Hours.Count),cw=(panelW-80-(Math.Max(1,n)-1)*10)/Math.Max(1,n);
+    if(n>0){panelBody.Add(PL("PROCHAINES HEURES",42,y,600,28,18,pFaint));y+=36;
+     for(int i=0;i<n;i++){var h=wsum.Hours[i];var c=new View{Position2D=new Position2D(40+i*(cw+10),y),Size2D=new Size2D(cw,130),CornerRadius=new Vector4(20,20,20,20),BackgroundColor=pTile};
+      var a=PL(h.Time,0,10,cw,30,18,pSoft);a.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a);
+      var gl=PL(WeatherGlyph(h.Code),0,36,cw,30,22,pWhite);gl.HorizontalAlignment=HorizontalAlignment.Center;c.Add(gl);
+      var b=PL(h.Temperature,0,62,cw,34,28,pWhite);b.HorizontalAlignment=HorizontalAlignment.Center;c.Add(b);
+      var d=PL("💧 "+h.Precipitation,0,98,cw,26,15,pSoft);d.HorizontalAlignment=HorizontalAlignment.Center;c.Add(d);panelBody.Add(c);}
+     y+=150;}
+    int m=Math.Min(4,wsum.Days.Count);
+    if(m>0){panelBody.Add(PL("PROCHAINS JOURS",42,y,600,28,18,pFaint));y+=36;
+     for(int i=0;i<m;i++){var dd=wsum.Days[i];var r=new View{Position2D=new Position2D(40,y),Size2D=new Size2D(panelW-80,56),CornerRadius=new Vector4(16,16,16,16),BackgroundColor=pTile};
+      r.Add(PL(WeatherGlyph(dd.Code),16,0,40,56,24,pWhite));r.Add(PL(FrenchDay(dd.Date),62,0,280,56,20,pWhite));r.Add(PL(dd.Condition,340,0,220,56,18,pSoft));
+      var t=PL(dd.High+" / "+dd.Low,panelW-80-200,0,180,56,20,pWhite);t.HorizontalAlignment=HorizontalAlignment.End;r.Add(t);panelBody.Add(r);y+=64;}}});});
+ }
+ static string WeatherGlyph(int code){
+  if(code<0)return "";if(code==0)return "☀️";if(code<=2)return "🌤";if(code==3)return "☁️";if(code==45||code==48)return "🌫";
+  if(code>=51&&code<=57)return "🌦";if(code>=61&&code<=67||code>=80&&code<=82)return "🌧";if(code>=71&&code<=77||code==85||code==86)return "❄️";if(code>=95)return "⛈";return "☁️";
+ }
+ static string FrenchDay(string iso){
+  DateTime d;if(!DateTime.TryParse(iso,CultureInfo.InvariantCulture,DateTimeStyles.None,out d))return iso;
+  string s=d.ToString("dddd d MMMM",CultureInfo.GetCultureInfo("fr-FR"));return char.ToUpper(s[0])+s.Substring(1);
+ }
+ void ClosePanel(){
+  try{
+   if(panelWin!=null){IntPtr hnd=NativeWindow(panelWin);if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)ecore_wl2_window_keygrab_unset(hnd,k,0,0);panelWin.Hide();panelWin.Dispose();}
+  }catch{}
+  panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
+  if(panelHeld){panelHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
+  Tlog("panel closed");
+ }
+ void PaintPanel(){
+  for(int i=0;i<panelItems.Count;i++){var it=panelItems[i];bool f=i==panelSel;
+   it.Card.BorderlineWidth=f?3:0;it.Card.BorderlineColor=new Color(1,1,1,.9f);
+   it.Card.Scale=f?new Vector3(1.05f,1.05f,1):new Vector3(1,1,1);if(f)it.Card.RaiseToTop();}
+ }
+ void OnPanelKey(object o,Window.KeyEventArgs e){
+  if(e.Key==null||e.Key.State!=Key.StateType.Down||panelWin==null)return;
+  string k=e.Key.KeyPressedName;panelLastKey=DateTime.UtcNow;
+  if(k=="XF86Back"||k=="XF86Exit"){if(panelLamp!=null)CloseLampSheet();else ClosePanel();return;}
+  if(panelItems.Count==0)return;var cur=panelItems[Math.Max(0,Math.Min(panelSel,panelItems.Count-1))];
+  if(cur.Kind=="tab"&&panelLamp==null&&(k=="Left"||k=="Right")){int t=panelTab+(k=="Left"?-1:1);if(t>=0&&t<panelTabs.Length){panelTab=t;BuildPanelTab(true);}return;}
+  if(cur.Kind.StartsWith("slider:")&&(k=="Left"||k=="Right")){PanelSlider(cur,k=="Left"?-1:1);return;}
+  if(k=="Left"||k=="Right"){int d=k=="Left"?-1:1;int j=panelItems.FindIndex(x=>x.Row==cur.Row&&x.Col==cur.Col+d);if(j>=0){panelSel=j;PaintPanel();}return;}
+  if(k=="Up"||k=="Down"){int r=cur.Row+(k=="Up"?-1:1);var rowItems=panelItems.Where(x=>x.Row==r).ToList();
+   if(rowItems.Count>0){var t=r==-1?rowItems.First(x=>x.Col==panelTab):rowItems.OrderBy(x=>Math.Abs(x.Col-cur.Col)).First();panelSel=panelItems.IndexOf(t);PaintPanel();}return;}
+  if((k=="Return"||k=="KP_Enter")&&cur.Kind!="tab"){if(cur.Kind.StartsWith("lamp:"))LampAction(cur);else if(cur.Kind.StartsWith("cover:"))CoverAction(cur);else if(cur.Kind=="cover")OpenCoverSheet(cur);else if(cur.Kind=="light")OpenLampSheet(cur);else if(cur.Kind.Contains(":"))PanelSetting(cur);else PanelAction(cur);}
+ }
+ void PanelAction(PanelItem it){
+  string domain=it.Kind,service=it.Kind=="scene"?"turn_on":it.Kind=="cover"?(it.State!=null&&it.State.Text=="Ouvert"?"close_cover":"open_cover"):"toggle";
+  if(!HaActionAllowed(domain,service,it.Id)){Tlog("panel refused "+domain+"."+service);return;}
+  var card=it.Card;var a=new Animation(220);a.AnimateTo(card,"Scale",new Vector3(.96f,.96f,1));a.Finished+=(o,e)=>{if(panelWin!=null)PaintPanel();};a.Play();
+  string id=it.Id;
+  Task.Run(()=>{bool ok=HaPost("/api/services/"+domain+"/"+service,"{\"entity_id\":\""+id+"\"}");Tlog("panel "+domain+"."+service+" "+id+" "+ok);System.Threading.Thread.Sleep(700);panelUi.Enqueue(()=>{if(panelWin!=null&&panelTab==0)RefreshPanelStates();});});
+ }
+ void RefreshPanelStates(){
+  var items=panelItems.Where(x=>x.Kind=="light"||x.Kind=="switch"||x.Kind=="cover").ToList();
+  Task.Run(()=>{foreach(var it in items){try{string json=HaGet("/api/states/"+it.Id);if(json==null)continue;
+   using(var doc=JsonDocument.Parse(json)){string st=Str(doc.RootElement,"state");int pos=-1,bri=-1;
+    if(doc.RootElement.TryGetProperty("attributes",out var at)){
+     if(at.TryGetProperty("current_position",out var cp)&&cp.ValueKind==JsonValueKind.Number)pos=cp.GetInt32();
+     if(at.TryGetProperty("brightness",out var b)&&b.ValueKind==JsonValueKind.Number)bri=(int)Math.Round(b.GetDouble()*100/255);}
+    var target=it;panelUi.Enqueue(()=>{if(panelWin==null||!panelItems.Contains(target))return;PaintTile(target,st,pos,bri);});}
+  }catch{}}});
+ }
+ // Maison-page look: a lit lamp is a warm tile with dark text; a shutter fills with its opening.
+ void PaintTile(PanelItem it,string st,int pos,int bri){
+  if(it.Kind=="cover"){
+   if(pos<0)pos=st=="open"?100:st=="closed"?0:-1;
+   it.State.Text=pos<0?st:pos>=98?"Ouvert":pos<=2?"Fermé":"Ouvert à "+pos+" %";
+   if(it.Dot!=null){it.Dot.SizeWidth=it.Card.SizeWidth*Math.Max(0,pos)/100f;it.Dot.BackgroundColor=pos<=2?new Color(1f,.64f,.64f,.22f):pos>=98?new Color(.56f,.94f,.70f,.22f):new Color(1f,.84f,.44f,.26f);}
+   it.State.TextColor=pos<=2?new Color(1f,.70f,.70f,1):pos>=98?new Color(.62f,.95f,.74f,1):new Color(1f,.86f,.5f,1);
+   return;
+  }
+  bool on=st=="on";
+  it.Card.BackgroundColor=on?new Color(1f,.88f,.66f,.96f):pTile;
+  var ink=new Color(.12f,.10f,.08f,1);
+  if(it.Label!=null)it.Label.TextColor=on?ink:pWhite;
+  it.State.TextColor=on?new Color(.30f,.24f,.16f,1):pSoft;
+  it.State.Text=on?(bri>=0?"Allumée · "+bri+" %":"Allumée"):st=="off"?"Éteinte":st;
+  if(it.Dot!=null)it.Dot.BackgroundColor=on?new Color(1f,.70f,.25f,1):new Color(1,1,1,.18f);
+ }
+ // ---- Lamp sheet in the panel: on/off, intensity, whites, colours and the lamp's own scenes (HA effect_list) ----
+ PanelItem panelLamp;int lampFxOffset;
+ static readonly int[] lampBri={10,25,50,75,100};
+ static readonly string[][] lampWhites={new[]{"2700","Chaud"},new[]{"4000","Neutre"},new[]{"6500","Froid"}};
+ static readonly string[][] lampColors={new[]{"255,40,30","Rouge"},new[]{"255,130,20","Orange"},new[]{"255,210,40","Jaune"},new[]{"40,220,80","Vert"},new[]{"30,210,230","Cyan"},new[]{"40,90,255","Bleu"},new[]{"150,60,255","Violet"},new[]{"255,80,190","Rose"}};
+ void OpenLampSheet(PanelItem lamp,int fxOffset=0){
+  panelLamp=lamp;lampFxOffset=fxOffset;
+  while(panelBody.ChildCount>0){var c=panelBody.GetChildAt(0);panelBody.Remove(c);c.Dispose();}
+  panelItems.Clear();
+  panelBody.Add(PL(lamp.Name,40,112,panelW-80,44,30,pWhite));
+  var info=PL("Chargement…",40,156,panelW-80,30,19,pSoft);panelBody.Add(info);
+  string id=lamp.Id;
+  Task.Run(()=>{string json=HaGet("/api/states/"+id);
+   panelUi.Enqueue(()=>{if(panelWin==null||panelLamp!=lamp)return;BuildLampSheet(lamp,json,info);});});
+ }
+ static readonly string[] sheetColorNames={"Blanc chaud","Blanc neutre","Blanc froid","Rouge","Orange","Jaune","Vert","Cyan","Bleu","Violet","Rose"};
+ static readonly string[] sheetColorHex={"#FFC27A","#FFE7C4","#E4EEFF","#FF2D2D","#FF8A00","#FFD500","#2EE65C","#00D9E8","#2F6BFF","#9B3DFF","#FF4FB8"};
+ static readonly int[] sheetWhiteK={2700,4000,6500};
+ static string HexRgb(string hex){int v=Convert.ToInt32(hex.TrimStart('#'),16);return ((v>>16)&255)+","+((v>>8)&255)+","+(v&255);}
+ void BuildLampSheet(PanelItem lamp,string json,TextLabel info){
+  string st="";int bri=-1;var modes=new HashSet<string>();var fx=new List<string>();
+  try{using(var doc=JsonDocument.Parse(json??"{}")){var r=doc.RootElement;st=Str(r,"state");
+   if(r.TryGetProperty("attributes",out var at)){
+    if(at.TryGetProperty("brightness",out var b)&&b.ValueKind==JsonValueKind.Number)bri=(int)Math.Round(b.GetDouble()*100/255);
+    if(at.TryGetProperty("supported_color_modes",out var sm)&&sm.ValueKind==JsonValueKind.Array)foreach(var m in sm.EnumerateArray())modes.Add(m.GetString()??"");
+    if(at.TryGetProperty("effect_list",out var el)&&el.ValueKind==JsonValueKind.Array)foreach(var e in el.EnumerateArray()){var s=e.GetString();if(!string.IsNullOrEmpty(s))fx.Add(s);}}}}catch{}
+  info.Text=(st=="on"?"Allumée":st=="off"?"Éteinte":st)+(bri>=0&&st=="on"?" · "+bri+" %":"");
+  bool dim=modes.Count>0&&!(modes.Count==1&&modes.Contains("onoff"));
+  bool ct=modes.Contains("color_temp"),rgb=modes.Overlaps(new[]{"hs","rgb","rgbw","rgbww","xy"});
+  int y=204,row=0;
+  void Header(string t){panelBody.Add(PL(t,42,y,600,26,17,pFaint));y+=32;}
+  void Chip(string kind,string label,int col,int cols,int h,bool on){int cw=(panelW-80-(cols-1)*12)/cols;
+   var it=new PanelItem{Kind=kind,Name=label,Row=row,Col=col};it.Card=new View{Position2D=new Position2D(40+col*(cw+12),y),Size2D=new Size2D(cw,h),CornerRadius=new Vector4(18,18,18,18),BackgroundColor=on?new Color(1f,.88f,.66f,.96f):pTile};
+   var l=PL(label,8,0,cw-16,h,label.Length>16?15:18,on?new Color(.12f,.10f,.08f,1):pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;it.Card.Add(l);panelBody.Add(it.Card);panelItems.Add(it);}
+  // brightness row like the Maison page: Éteindre, then 10…100 %
+  Header("ALLUMAGE ET LUMINOSITÉ");
+  if(dim){Chip("lamp:toggle",st=="on"?"Éteindre":"Allumer",0,6,56,false);for(int i=0;i<lampBri.Length;i++)Chip("lamp:bri:"+lampBri[i],lampBri[i]+" %",i+1,6,56,st=="on"&&Math.Abs(bri-lampBri[i])<=3);}
+  else Chip("lamp:toggle",st=="on"?"Éteindre":"Allumer",0,1,56,st=="on");
+  y+=56+20;row++;
+  if(ct||rgb){Header("COULEURS ET BLANCS");int per=6,d=60,cw=(panelW-80)/per;
+   int n=rgb?sheetColorNames.Length:3;
+   for(int i=0;i<n;i++){if(i>0&&i%per==0){y+=d+40;row++;}int col=i%per;
+    string kind=i<3&&ct?"lamp:ct:"+sheetWhiteK[i]:"lamp:rgb:"+HexRgb(sheetColorHex[i]);
+    var it=new PanelItem{Kind=kind,Name=sheetColorNames[i],Row=row,Col=col};
+    it.Card=new View{Position2D=new Position2D(40+col*cw+(cw-d)/2,y),Size2D=new Size2D(d,d),CornerRadius=new Vector4(d/2f,d/2f,d/2f,d/2f),BackgroundColor=new Color(sheetColorHex[i])};
+    var nl=PL(sheetColorNames[i],40+col*cw,y+d+4,cw,26,14,pSoft);nl.HorizontalAlignment=HorizontalAlignment.Center;panelBody.Add(nl);
+    panelBody.Add(it.Card);panelItems.Add(it);}
+   y+=d+44;row++;}
+  if(fx.Count>0){int per=fx.Count>12?8:12;Header("SCÈNES"+(fx.Count>12?" · "+(lampFxOffset+1)+"–"+Math.Min(fx.Count,lampFxOffset+per)+" sur "+fx.Count:""));
+   var page=fx.Skip(lampFxOffset).Take(per).ToList();
+   for(int i=0;i<page.Count;i++){if(i>0&&i%2==0){y+=50+10;row++;}Chip("lamp:fx:"+page[i],page[i],i%2,2,50,false);}
+   if(fx.Count>12){y+=50+10;row++;Chip("lamp:more:"+(lampFxOffset+per>=fx.Count?0:lampFxOffset+per),lampFxOffset+per>=fx.Count?"Revenir au début":"Scènes suivantes →",0,1,50,false);}}
+  panelSel=0;PaintPanel();
+ }
+ // Shutter sheet, as on the Maison page: closed, 25/50/75 %, open, and stop.
+ void OpenCoverSheet(PanelItem cover){
+  panelLamp=cover;
+  while(panelBody.ChildCount>0){var c=panelBody.GetChildAt(0);panelBody.Remove(c);c.Dispose();}
+  panelItems.Clear();
+  panelBody.Add(PL(cover.Name,40,112,panelW-80,44,30,pWhite));
+  var info=PL(cover.State?.Text??"",40,156,panelW-80,30,19,pSoft);panelBody.Add(info);
+  int y=208;
+  string[][] pos={new[]{"0","Fermé"},new[]{"25","25 %"},new[]{"50","50 %"},new[]{"75","75 %"},new[]{"100","Ouvert"}};
+  int cw=(panelW-80-4*12)/5;
+  for(int i=0;i<pos.Length;i++){var it=new PanelItem{Kind="cover:pos:"+pos[i][0],Name=pos[i][1],Row=0,Col=i};
+   int h=220;it.Card=new View{Position2D=new Position2D(40+i*(cw+12),y),Size2D=new Size2D(cw,h),CornerRadius=new Vector4(20,20,20,20),BackgroundColor=pTile,ClippingMode=ClippingModeType.ClipChildren};
+   int p=int.Parse(pos[i][0]);var fill=new View{Position2D=new Position2D(0,h-(int)(h*p/100f)),Size2D=new Size2D(cw,(int)(h*p/100f)),BackgroundColor=p<=0?new Color(1f,.64f,.64f,.18f):p>=100?new Color(.56f,.94f,.70f,.25f):new Color(1f,.84f,.44f,.22f)};it.Card.Add(fill);
+   var l=PL(pos[i][1],0,h-44,cw,36,20,pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;it.Card.Add(l);
+   panelBody.Add(it.Card);panelItems.Add(it);}
+  var stop=new PanelItem{Kind="cover:stop",Name="Stop",Row=1,Col=0};
+  stop.Card=new View{Position2D=new Position2D(40,y+240),Size2D=new Size2D(panelW-80,56),CornerRadius=new Vector4(18,18,18,18),BackgroundColor=pTile};
+  var sl=PL("■  Arrêter",0,0,panelW-80,56,19,pWhite);sl.HorizontalAlignment=HorizontalAlignment.Center;stop.Card.Add(sl);panelBody.Add(stop.Card);panelItems.Add(stop);
+  panelSel=Math.Max(0,panelItems.FindIndex(x=>x.Kind=="cover:pos:50"));PaintPanel();
+ }
+ void CoverAction(PanelItem it){
+  if(panelLamp==null)return;string id=panelLamp.Id,service,extra="";
+  if(it.Kind=="cover:stop")service="stop_cover";else{service="set_cover_position";extra=",\"position\":"+it.Kind.Substring(10);}
+  if(!HaActionAllowed("cover",service,id))return;
+  var a=new Animation(200);a.AnimateTo(it.Card,"Scale",new Vector3(.95f,.95f,1));a.Finished+=(o,e)=>{if(panelWin!=null)PaintPanel();};a.Play();
+  Task.Run(()=>{bool ok=HaPost("/api/services/cover/"+service,"{\"entity_id\":\""+id+"\""+extra+"}");Tlog("panel cover "+service+" "+id+extra+" "+ok);});
+ }
+ void CloseLampSheet(){var name=panelLamp?.Id;panelTab=0;BuildPanelTab(false);int j=panelItems.FindIndex(x=>x.Id==name);if(j>=0){panelSel=j;PaintPanel();}}
+ void LampAction(PanelItem it){
+  if(panelLamp==null)return;string id=panelLamp.Id,k=it.Kind;
+  if(k.StartsWith("lamp:more:")){int off;int.TryParse(k.Substring(10),out off);OpenLampSheet(panelLamp,off);return;}
+  string service="turn_on",extra="";
+  if(k=="lamp:toggle")service="toggle";
+  else if(k.StartsWith("lamp:bri:"))extra=",\"brightness_pct\":"+k.Substring(9);
+  else if(k.StartsWith("lamp:ct:"))extra=",\"color_temp_kelvin\":"+k.Substring(8);
+  else if(k.StartsWith("lamp:rgb:"))extra=",\"rgb_color\":["+k.Substring(9)+"]";
+  else if(k.StartsWith("lamp:fx:"))extra=",\"effect\":"+JsonSerializer.Serialize(k.Substring(8));
+  if(!HaActionAllowed("light",service,id))return;
+  var a=new Animation(200);a.AnimateTo(it.Card,"Scale",new Vector3(.95f,.95f,1));a.Finished+=(o,e)=>{if(panelWin!=null)PaintPanel();};a.Play();
+  var lamp=panelLamp;int off2=lampFxOffset;
+  Task.Run(()=>{bool ok=HaPost("/api/services/light/"+service,"{\"entity_id\":\""+id+"\""+extra+"}");Tlog("panel lamp "+service+" "+id+extra+" "+ok);System.Threading.Thread.Sleep(600);
+   panelUi.Enqueue(()=>{if(panelWin!=null&&panelLamp==lamp){int sel=panelSel;OpenLampSheet(lamp,off2);}});});
+ }
+ // ---- Réglages tab of the panel (the Control Center, merged): sliders, toggles and shortcuts into BelAir OS pages ----
+ [DllImport("libcapi-media-sound-manager-tv.so.0")] static extern int sound_manager_get_master_volume(out int value);
+ [DllImport("libcapi-media-sound-manager-tv.so.0")] static extern int sound_manager_set_master_volume(int value);
+ [DllImport("libcapi-media-sound-manager-tv.so.0")] static extern int sound_manager_get_master_mute(out int value);
+ [DllImport("libcapi-media-sound-manager-tv.so.0")] static extern int sound_manager_set_master_mute(int value);
+ [DllImport("libsettings-api.so")] static extern bool CSharpGetItemValue(string id,out string name,out string value);
+ [DllImport("libsettings-api.so")] static extern bool CSharpSetItemValue(string id,string value);
+ [DllImport("libsettings-api.so")] static extern bool CSharpGetItemMinMaxStepValue(string id,out double min,out double max,out double step);
+ static string[] SettingRead(string id){try{string n,v;if(CSharpGetItemValue(id,out n,out v))return new[]{n??"",v??""};}catch{}return new[]{"",""};}
+ static readonly string[][] panelSettings={
+  new[]{"slider:volume","Volume"},new[]{"slider:brightness","Luminosité"},
+  new[]{"toggle:mute","Son"},new[]{"toggle:game","Mode Jeu"},
+  new[]{"cycle:sleep","Minuterie"},new[]{"open:picture","Mode d’image"},
+  new[]{"open:ambient","Écran de veille"},new[]{"open:config","Configuration"},
+  new[]{"open:settings","Réglages"},new[]{"open:system","Système"},
+  new[]{"open:tvsettings","Paramètres TV"},new[]{"open:home","BelAir OS"}};
+ void BuildSettingsTab(){
+  int y=112,row=0,cw=(panelW-80-14)/2;
+  for(int i=0;i<panelSettings.Length;i++){
+   string kind=panelSettings[i][0],name=panelSettings[i][1];bool slider=kind.StartsWith("slider:");
+   int col=slider?0:(i-2)%2;if(!slider&&col==0&&i>2){y+=82;row++;}
+   if(slider&&i>0){y+=96;row++;}
+   if(!slider&&i==2){y+=96;row++;}
+   var it=new PanelItem{Kind=kind,Name=name,Row=row,Col=col};
+   int x=slider?40:40+col*(cw+14),w=slider?panelW-80:cw,h=slider?84:70;
+   it.Card=new View{Position2D=new Position2D(x,y),Size2D=new Size2D(w,h),CornerRadius=new Vector4(22,22,22,22),BackgroundColor=pTile};
+   it.Card.Add(PL(name,20,slider?6:4,w/2,36,21,pWhite));
+   it.State=PL("",slider?w-160:20,slider?6:34,slider?140:w-40,slider?36:30,slider?21:17,pSoft);if(slider)it.State.HorizontalAlignment=HorizontalAlignment.End;it.Card.Add(it.State);
+   if(slider){var track=new View{Position2D=new Position2D(20,52),Size2D=new Size2D(w-40,12),CornerRadius=new Vector4(6,6,6,6),BackgroundColor=new Color(1,1,1,.16f)};it.Card.Add(track);
+    it.Dot=new View{Size2D=new Size2D(12,12),CornerRadius=new Vector4(6,6,6,6),BackgroundColor=new Color(1f,.62f,.30f,1)};track.Add(it.Dot);}
+   panelBody.Add(it.Card);panelItems.Add(it);
+  }
+  RefreshSettingsTab();
+ }
+ void RefreshSettingsTab(){
+  foreach(var it in panelItems){
+   if(it.State==null)continue;
+   switch(it.Kind){
+    case "slider:volume":{int v;bool ok=sound_manager_get_master_volume(out v)==0;it.State.Text=ok?v.ToString():"—";SetPanelFill(it,ok?v/100f:0);break;}
+    case "slider:brightness":{var s=SettingRead("brightness");double n,lo=0,hi=50,st;try{CSharpGetItemMinMaxStepValue("brightness",out lo,out hi,out st);}catch{}if(hi<=lo){lo=0;hi=50;}
+     it.State.Text=s[0]!=""?s[0]:s[1];SetPanelFill(it,double.TryParse(s[1],NumberStyles.Float,CultureInfo.InvariantCulture,out n)?(float)((n-lo)/(hi-lo)):0);break;}
+    case "toggle:mute":{int m;it.State.Text=sound_manager_get_master_mute(out m)==0?(m==1?"Muet":"Activé"):"—";it.Card.BackgroundColor=m==1?new Color(1f,.62f,.30f,.9f):pTile;break;}
+    case "toggle:game":{var s=SettingRead("game-mode");it.State.Text=s[0];it.Card.BackgroundColor=s[1]=="1"?new Color(1f,.62f,.30f,.9f):pTile;break;}
+    case "cycle:sleep":{var s=SettingRead("sleeptimer");it.State.Text=s[0];break;}
+    case "open:picture":{var s=SettingRead("picturemode");it.State.Text=s[0];break;}
+    default:it.State.Text=it.Kind=="open:tvsettings"?"Samsung":it.Kind=="open:home"?"Accueil":"Ouvrir";break;
+   }
+  }
+ }
+ static void SetPanelFill(PanelItem it,float f){if(it.Dot==null)return;var track=it.Dot.GetParent() as View;float w=track!=null?track.SizeWidth:600;it.Dot.SizeWidth=Math.Max(12,w*Math.Max(0,Math.Min(1,f)));}
+ void PanelSlider(PanelItem it,int d){
+  if(it.Kind=="slider:volume"){int v;if(sound_manager_get_master_volume(out v)==0)sound_manager_set_master_volume(Math.Max(0,Math.Min(100,v+d)));}
+  else{var s=SettingRead("brightness");double n;if(double.TryParse(s[1],NumberStyles.Float,CultureInfo.InvariantCulture,out n)){double lo=0,hi=50,st;try{CSharpGetItemMinMaxStepValue("brightness",out lo,out hi,out st);}catch{}if(hi<=lo){lo=0;hi=50;}
+   double next=Math.Max(lo,Math.Min(hi,(Math.Round(n/5)+d)*5));try{CSharpSetItemValue("brightness",next.ToString(CultureInfo.InvariantCulture));}catch{}}}
+  RefreshSettingsTab();
+ }
+ void PanelSetting(PanelItem it){
+  switch(it.Kind){
+   case "toggle:mute":{int m;if(sound_manager_get_master_mute(out m)==0)sound_manager_set_master_mute(m==1?0:1);break;}
+   case "toggle:game":{var s=SettingRead("game-mode");try{CSharpSetItemValue("game-mode",s[1]=="1"?"0":"1");}catch{}break;}
+   case "cycle:sleep":{var s=SettingRead("sleeptimer");int n;if(int.TryParse(s[1],out n))try{CSharpSetItemValue("sleeptimer",((n+1)%5).ToString());}catch{}break;}
+   case "open:picture":ClosePanel();LaunchHome("show:picture");return;
+   case "open:ambient":ClosePanel();LaunchHome("show:ambient");return;
+   case "open:config":ClosePanel();LaunchHome("show:config");return;
+   case "open:settings":ClosePanel();LaunchHome("show:2");return;
+   case "open:system":ClosePanel();LaunchHome("show:6");return;
+   case "open:tvsettings":ClosePanel();LaunchApp("org.tizen.menu");return;
+   case "open:home":ClosePanel();LaunchApp("com.samsung.tv.bixby-promotion");return;
+  }
+  RefreshSettingsTab();
+ }
+ static int LaunchHome(string page){
+  IntPtr c;int r=app_control_create(out c);if(r!=0)return r;
+  try{r=app_control_set_app_id(c,"com.samsung.tv.bixby-promotion");if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");if(r==0)r=app_control_add_extra_data(c,"quiet_page",page);if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);return r;}
+  finally{app_control_destroy(c);}
+ }
  // ---- remote shortcuts: a key is grabbed by name through the Wayland key router while a rule uses it ----
  // Rules come from Home ("key=action" lines) and are kept here, so they come back when the helper starts at boot.
  [DllImport("libecore_wl2.so.1")] [return:MarshalAs(UnmanagedType.U1)] static extern bool ecore_wl2_window_keygrab_set(IntPtr win,string key,int mod,int notMod,int priority,int mode);
@@ -384,7 +754,7 @@ public sealed class QuickLaunch : NUIApplication {
  static Dictionary<string,string> ParseRemap(string text){
   var d=new Dictionary<string,string>();
   foreach(var line in (text??"").Split('\n')){int i=line.IndexOf('=');if(i<=0)continue;string k=line.Substring(0,i).Trim(),v=line.Substring(i+1).Trim();
-   if(Regex.IsMatch(k,@"^XF86[A-Za-z0-9]+$")&&Regex.IsMatch(v,@"^(none|home|src:\d{1,3}|app:[A-Za-z0-9._-]+|atv:[^=;\n]{1,60})$"))d[k]=v;}
+   if(Regex.IsMatch(k,@"^XF86[A-Za-z0-9]+$")&&Regex.IsMatch(v,@"^(none|home|panel|src:\d{1,3}|app:[A-Za-z0-9._-]+|atv:[^=;\n]{1,60})$"))d[k]=v;}
   return d;
  }
  void LoadRemap(){try{string f=RemapFile();if(File.Exists(f)){remap.Clear();foreach(var kv in ParseRemap(File.ReadAllText(f)))remap[kv.Key]=kv.Value;}}catch(Exception x){Tlog("remap load "+x.GetType().Name);}}
@@ -421,6 +791,7 @@ public sealed class QuickLaunch : NUIApplication {
  static void RunRemap(string act){
   try{
    if(act=="none")return;
+   if(act=="panel"){self?.TogglePanel(0);return;}
    if(act=="home"){LaunchApp("com.samsung.tv.bixby-promotion");return;}
    if(act.StartsWith("app:")){LaunchApp(act.Substring(4));return;}
    if(act.StartsWith("src:")){int r=connect_source(int.Parse(act.Substring(4)));Tlog("remap source rc="+r);if(r>=0)LaunchApp("org.tizen.tv-viewer");return;}
@@ -489,7 +860,7 @@ public sealed class QuickLaunch : NUIApplication {
    return r;
   }finally{app_control_destroy(c);}
  }
- protected override void OnCreate(){base.OnCreate();Window.Default.Hide();try{sharedRoot=DirectoryInfo.SharedTrusted;}catch{}LoadRemap();ApplyRemap();
+ protected override void OnCreate(){base.OnCreate();self=this;Window.Default.Hide();try{sharedRoot=DirectoryInfo.SharedTrusted;}catch{}LoadRemap();ApplyRemap();
   // Open the Home Assistant connection now: the first TLS handshake and JIT otherwise land on the first button press.
   Task.Run(()=>{try{var sw=Stopwatch.StartNew();HaStatesJson("");Tlog("warmup "+sw.ElapsedMilliseconds+"ms");}catch{}});}
  static readonly DateTime procStart=Process.GetCurrentProcess().StartTime;
@@ -504,6 +875,8 @@ public sealed class QuickLaunch : NUIApplication {
    }
   }string kind;bool preload=e.ReceivedAppControl.ExtraData.TryGet("launch_type",out kind)&&kind=="preload";
   string toast;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_toast",out toast)&&!string.IsNullOrEmpty(toast)){string mode;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_toast_mode",out mode))mode="active";if(mode=="window"){string tt;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_toast_title",out tt))tt="BelAir OS";ShowBanner(tt,toast);return;}ToastProbe(toast,mode);if(idleTimer==null)Exit();return;}
+  string panelText;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_panel",out panelText))SavePanel(panelText);
+  string panelToggle;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_toggle",out panelToggle)){int ptab=0;string pt;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_tab",out pt))int.TryParse(pt,out ptab);TogglePanel(ptab);if(panelWin!=null)KeepWarm();else if(idleTimer==null)Exit();return;}
   string remapText;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_remap",out remapText)){SetRemap(remapText);string w0;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_watch",out w0)){if(idleTimer==null)Exit();return;}}
   string privacy,privacyReq;bool wantPrivacy=e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy",out privacy)&&!string.IsNullOrEmpty(privacy);
   if(wantPrivacy||e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy_request",out privacyReq)){
