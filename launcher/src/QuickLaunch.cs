@@ -431,7 +431,7 @@ public sealed class QuickLaunch : NUIApplication {
    panelTab=Math.Max(0,Math.Min(panelTabs.Length-1,tab));BuildPanelTab(true);
    panelWin.KeyEvent+=OnPanelKey;panelWin.Show();
    // compositor blur of the picture behind the panel (Tizen 10 NUI); the panel stays translucent over it
-   try{panelWin.BlurInfo=new WindowBlurInfo(WindowBlurType.Background,48,44);Tlog("panel blur on");}catch(Exception bx){Tlog("panel blur "+bx.GetType().Name);}
+   try{panelWin.BlurInfo=new WindowBlurInfo(WindowBlurType.Background,24,44);Tlog("panel blur on");}catch(Exception bx){Tlog("panel blur "+bx.GetType().Name);}
    IntPtr hnd=NativeWindow(panelWin);int grabbedKeys=0;
    if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)if(ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabExclusive))grabbedKeys++;
    panelLastKey=DateTime.UtcNow;
