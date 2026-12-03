@@ -366,7 +366,7 @@ public sealed class QuickLaunch : NUIApplication {
  // ---- Panneau Maison: a window over any source, Apple TV included, with three tabs: Maison (scenes, lamps,
  // shutters), Métro (next trains both ways) and Météo. A remote shortcut opens it; while it is open the arrows,
  // OK and Back are grabbed for it, then given back. Home items come from Home. ----
- sealed class PanelItem { public string Kind,Id,Name; public View Card,Dot; public TextLabel State,Label; public int Row,Col; }
+ sealed class PanelItem { public string Kind,Id,Name; public View Card,Dot; public TextLabel State,Label; public int Row,Col,Y=-1; public bool Compact; }
  static QuickLaunch self;
  TextLabel panelClock,panelDate;Window panelWin;View panelBody;readonly List<PanelItem> panelItems=new List<PanelItem>();int panelSel,panelTab;Tizen.NUI.Timer panelTimer;DateTime panelLastKey;bool panelHeld;
  readonly System.Collections.Concurrent.ConcurrentQueue<Action> panelUi=new System.Collections.Concurrent.ConcurrentQueue<Action>();
@@ -383,7 +383,7 @@ public sealed class QuickLaunch : NUIApplication {
  }
  static TextLabel PL(string t,int x,int y,int w,int h,float size,Color c){return new TextLabel{Text=t,Position2D=new Position2D(x,y),Size2D=new Size2D(w,h),PixelSize=size,TextColor=c,VerticalAlignment=VerticalAlignment.Center,FontFamily=size>=40?"Quiet Inter Display":size>=19?"Quiet Inter Semibold":"Quiet Inter Medium"};}
  Color pWhite=new Color(1,1,1,1),pSoft=new Color(1,1,1,.62f),pFaint=new Color(1,1,1,.45f),pTile=new Color(1,1,1,.10f),pAccent=new Color(1f,.62f,.30f,1),pFocus=new Color(1,1,1,.9f);
- bool pDark=true;string pBase="";
+ bool pDark=true;string pBase="";const bool usePanelWall=false; // the owner prefers seeing the picture through the panel
  static string ThemeFile(){return System.IO.Path.Combine(SharedDir("config"),"theme.txt");}
  static string WallFileLocal(){return System.IO.Path.Combine(SharedDir("config"),"panel-wall-q.svg");}
  static void SaveTheme(string theme,string wall){
@@ -398,7 +398,7 @@ public sealed class QuickLaunch : NUIApplication {
   pWhite=pDark?new Color(1,1,1,1):new Color(.07f,.08f,.11f,1);
   pSoft=pDark?new Color(1,1,1,.66f):new Color(.07f,.08f,.11f,.62f);
   pFaint=pDark?new Color(1,1,1,.48f):new Color(.07f,.08f,.11f,.46f);
-  pTile=pDark?new Color(1,1,1,.10f):new Color(1,1,1,.66f);
+  pTile=pDark?new Color(.13f,.12f,.14f,.84f):new Color(1,1,1,.86f);
   pFocus=pDark?new Color(1,1,1,.9f):pAccent;
   try{FontClient.Instance.AddCustomFontDirectory("/opt/usr/apps/com.samsung.tv.bixby-promotion/res/quiet-home/fonts");}catch{}
  }
@@ -415,10 +415,11 @@ public sealed class QuickLaunch : NUIApplication {
    panelWin.Type=WindowType.Notification;panelWin.SetNotificationLevel(NotificationLevel.High);panelWin.SetAcceptFocus(false);
    panelWin.BackgroundColor=new Color(0,0,0,0);
    LoadPanelTheme();
-   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.05f,.06f,.09f,1):new Color(.96f,.96f,.97f,1),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
+   // translucent, so the picture behind (Apple TV, TV) stays visible; the room cards carry the contrast
+   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.04f,.05f,.08f,.74f):new Color(.97f,.97f,.98f,.76f),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
    panelWin.Add(root);
    // BelAir OS's own wallpaper, cropped to the panel, under the same veil as its inner pages
-   string wall=PanelWallpaper();Tlog("panel theme dark="+pDark+" wall="+(wall==""?"none":wall+" "+(File.Exists(wall)?new FileInfo(wall).Length:0)));
+   string wall=usePanelWall?PanelWallpaper():"";Tlog("panel theme dark="+pDark+" wall="+(wall==""?"none":wall+" "+(File.Exists(wall)?new FileInfo(wall).Length:0)));
    if(wall!=""){root.Add(new ImageView{ResourceUrl=wall,Position2D=new Position2D(-(1920-panelW-40),-40),Size2D=new Size2D(1920,1080),FittingMode=FittingModeType.ScaleToFill});
     Color veil=pDark?new Color(.03f,.04f,.07f,.62f):new Color(.97f,.97f,.98f,.64f);
     try{if(pBase.StartsWith("#")){var bc=new Color(pBase);veil=new Color(bc.R,bc.G,bc.B,pDark?.70f:.74f);}}catch{}
@@ -451,31 +452,33 @@ public sealed class QuickLaunch : NUIApplication {
   panelSel=focusTabs?panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab):Math.Max(0,panelItems.FindIndex(x=>x.Kind!="tab"));
   PaintPanel();
  }
- // Maison tab: one section per room (taken from "Room · Lamp" names), compact tiles three per row: the room's
- // lamps first, then its shutter. Lamps whose name gives no known room go under "Autres".
+ // Maison tab: one card per room (as in Apple Home / Home Assistant area cards), two columns. Each device is a
+ // row: dot, name, state on the right. Lamps first, then the room's shutter. Unknown rooms go under "Autres".
  static readonly string[] roomOrder={"Salon","Cuisine","Chambre","Bureau","Couloir","Entrée","Salle de bain"};
  static string RoomOf(string name){int i=name.IndexOf(" · ");string head=i>0?name.Substring(0,i):name;return roomOrder.Contains(head)?head:"Autres";}
  static string ShortName(string name,string room){int i=name.IndexOf(" · ");if(i>0&&room!="Autres")return name.Substring(i+3);return room!="Autres"&&name==room?"Lumière":name;}
  void BuildHomeTab(){
-  var defs=PanelDefs();int y=112,row=0,w=panelW;
+  var defs=PanelDefs();int w=panelW;
   if(defs.Count==0){panelBody.Add(PL("Ouvrez BelAir OS une fois pour charger la maison.",40,140,w-80,40,22,pSoft));return;}
   var items=defs.Where(d=>d[0]=="light"||d[0]=="switch"||d[0]=="cover").ToList();
   var rooms=items.Select(d=>RoomOf(d[2])).Distinct().OrderBy(r=>{int i=Array.IndexOf(roomOrder,r);return i<0?99:i;}).ToList();
-  int cols=3,gap=10,tw=(w-80-(cols-1)*gap)/cols,th=50;
+  int gap=14,cw=(w-80-gap)/2,rh=44,top=112;int[] colY={top,top};
+  var cardBg=pDark?new Color(.10f,.10f,.12f,.90f):new Color(1,1,1,.92f);
   foreach(var room in rooms){
    var list=items.Where(d=>RoomOf(d[2])==room).OrderBy(d=>d[0]=="cover"?1:0).ToList();
-   panelBody.Add(PL(room.ToUpperInvariant(),42,y,600,24,15,pFaint));y+=26;
-   for(int i=0;i<list.Count;i++){int c=i%cols;if(i>0&&c==0){y+=th+gap;row++;}
-    var d=list[i];bool cover=d[0]=="cover";
-    var it=new PanelItem{Kind=d[0],Id=d[1],Name=d[2],Row=row,Col=c};
-    it.Card=new View{Position2D=new Position2D(40+c*(tw+gap),y),Size2D=new Size2D(tw,th),CornerRadius=new Vector4(16,16,16,16),BackgroundColor=pTile,ClippingMode=cover?ClippingModeType.ClipChildren:ClippingModeType.Disabled};
-    if(cover){it.Dot=new View{Size2D=new Size2D(0,th),BackgroundColor=new Color(.56f,.94f,.70f,.22f)};it.Card.Add(it.Dot);}
-    else{it.Dot=new View{Position2D=new Position2D(12,16),Size2D=new Size2D(18,18),CornerRadius=new Vector4(9,9,9,9),BackgroundColor=new Color(1,1,1,.18f)};it.Card.Add(it.Dot);}
-    int lx=cover?14:38;
-    it.Label=PL(cover?"Volet":ShortName(d[2],room),lx,3,tw-lx-8,24,16,pWhite);it.Card.Add(it.Label);
-    it.State=PL("…",lx,25,tw-lx-8,20,13,pSoft);it.Card.Add(it.State);
-    panelBody.Add(it.Card);panelItems.Add(it);}
-   y+=th+16;row++;}
+   int col=colY[0]<=colY[1]?0:1,x=40+col*(cw+gap),y=colY[col],h=50+list.Count*rh+10;
+   var card=new View{Position2D=new Position2D(x,y),Size2D=new Size2D(cw,h),CornerRadius=new Vector4(24,24,24,24),BackgroundColor=cardBg,BorderlineWidth=1,BorderlineColor=pDark?new Color(1,1,1,.10f):new Color(0,0,0,.06f)};
+   panelBody.Add(card);
+   card.Add(PL(room,18,8,cw-36,36,22,pWhite));
+   for(int i=0;i<list.Count;i++){var d=list[i];bool cover=d[0]=="cover";int ry=50+i*rh;
+    var it=new PanelItem{Kind=d[0],Id=d[1],Name=d[2],Col=col,Y=y+ry,Compact=true};
+    it.Card=new View{Position2D=new Position2D(8,ry),Size2D=new Size2D(cw-16,rh-4),CornerRadius=new Vector4(14,14,14,14),BackgroundColor=new Color(0,0,0,0)};
+    if(cover){var g=PL("▤",10,0,24,rh-4,18,pSoft);it.Card.Add(g);}
+    else{it.Dot=new View{Position2D=new Position2D(12,(rh-4-14)/2),Size2D=new Size2D(14,14),CornerRadius=new Vector4(7,7,7,7),BackgroundColor=new Color(1,1,1,.22f)};it.Card.Add(it.Dot);}
+    it.Label=PL(cover?"Volet":ShortName(d[2],room),38,0,cw-16-38-110,rh-4,18,pWhite);it.Card.Add(it.Label);
+    it.State=PL("…",cw-16-120,0,110,rh-4,16,pSoft);it.State.HorizontalAlignment=HorizontalAlignment.End;it.Card.Add(it.State);
+    card.Add(it.Card);panelItems.Add(it);}
+   colY[col]+=h+gap;}
   RefreshPanelStates();
  }
  void BuildMetroTab(){
@@ -555,6 +558,7 @@ public sealed class QuickLaunch : NUIApplication {
  void PaintPanel(){
   for(int i=0;i<panelItems.Count;i++){var it=panelItems[i];bool f=i==panelSel;
    it.Card.BorderlineWidth=f?3:0;it.Card.BorderlineColor=pFocus;
+   if(it.Compact){it.Card.BackgroundColor=f?(pDark?new Color(1,1,1,.14f):new Color(0,0,0,.06f)):new Color(0,0,0,0);it.Card.Scale=new Vector3(1,1,1);continue;}
    it.Card.Scale=f?new Vector3(1.05f,1.05f,1):new Vector3(1,1,1);if(f)it.Card.RaiseToTop();}
  }
  void OnPanelKey(object o,Window.KeyEventArgs e){
@@ -564,6 +568,14 @@ public sealed class QuickLaunch : NUIApplication {
   if(panelItems.Count==0)return;var cur=panelItems[Math.Max(0,Math.Min(panelSel,panelItems.Count-1))];
   if(cur.Kind=="tab"&&panelLamp==null&&(k=="Left"||k=="Right")){int t=panelTab+(k=="Left"?-1:1);if(t>=0&&t<panelTabs.Length){panelTab=t;BuildPanelTab(true);}return;}
   if(cur.Kind.StartsWith("slider:")&&(k=="Left"||k=="Right")){PanelSlider(cur,k=="Left"?-1:1);return;}
+  if(cur.Y>=0&&(k=="Up"||k=="Down"||k=="Left"||k=="Right")){
+   PanelItem best=null;
+   if(k=="Up"||k=="Down"){bool up=k=="Up";best=panelItems.Where(x=>x.Y>=0&&x.Col==cur.Col&&(up?x.Y<cur.Y:x.Y>cur.Y)).OrderBy(x=>Math.Abs(x.Y-cur.Y)).FirstOrDefault();
+    if(best==null&&up){int t=panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab);if(t>=0){panelSel=t;PaintPanel();}return;}}
+   else{int c=cur.Col+(k=="Left"?-1:1);best=panelItems.Where(x=>x.Y>=0&&x.Col==c).OrderBy(x=>Math.Abs(x.Y-cur.Y)).FirstOrDefault();}
+   if(best!=null){panelSel=panelItems.IndexOf(best);PaintPanel();}return;
+  }
+  if(cur.Kind=="tab"&&k=="Down"&&panelTab==0&&panelLamp==null){var first=panelItems.Where(x=>x.Y>=0).OrderBy(x=>x.Col).ThenBy(x=>x.Y).FirstOrDefault();if(first!=null){panelSel=panelItems.IndexOf(first);PaintPanel();}return;}
   if(k=="Left"||k=="Right"){int d=k=="Left"?-1:1;int j=panelItems.FindIndex(x=>x.Row==cur.Row&&x.Col==cur.Col+d);if(j>=0){panelSel=j;PaintPanel();}return;}
   if(k=="Up"||k=="Down"){int r=cur.Row+(k=="Up"?-1:1);var rowItems=panelItems.Where(x=>x.Row==r).ToList();
    if(rowItems.Count>0){var t=r==-1?rowItems.First(x=>x.Col==panelTab):rowItems.OrderBy(x=>Math.Abs(x.Col-cur.Col)).First();panelSel=panelItems.IndexOf(t);PaintPanel();}return;}
@@ -588,6 +600,12 @@ public sealed class QuickLaunch : NUIApplication {
  }
  // Maison-page look: a lit lamp is a warm tile with dark text; a shutter fills with its opening.
  void PaintTile(PanelItem it,string st,int pos,int bri){
+  if(it.Compact){
+   if(it.Kind=="cover"){if(pos<0)pos=st=="open"?100:st=="closed"?0:-1;it.State.Text=pos<0?st:pos>=98?"Ouvert":pos<=2?"Fermé":pos+" %";
+    it.State.TextColor=pos<=2?new Color(1f,.70f,.70f,1):pos>=98?new Color(.62f,.95f,.74f,1):new Color(1f,.86f,.5f,1);return;}
+   bool lit=st=="on";it.State.Text=lit?(bri>=0?bri+" %":"Allumée"):st=="off"?"Éteinte":st=="unavailable"?"Hors ligne":st;
+   it.State.TextColor=lit?new Color(1f,.80f,.45f,1):pSoft;if(it.Dot!=null)it.Dot.BackgroundColor=lit?new Color(1f,.72f,.28f,1):new Color(1,1,1,.22f);return;
+  }
   if(it.Kind=="cover"){
    if(pos<0)pos=st=="open"?100:st=="closed"?0:-1;
    it.State.Text=pos<0?st:pos>=98?"Ouvert":pos<=2?"Fermé":pos+" %";
