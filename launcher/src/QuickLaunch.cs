@@ -416,7 +416,7 @@ public sealed class QuickLaunch : NUIApplication {
    panelWin.BackgroundColor=new Color(0,0,0,0);
    LoadPanelTheme();
    // translucent, so the picture behind (Apple TV, TV) stays visible; the room cards carry the contrast
-   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.04f,.05f,.08f,.74f):new Color(.97f,.97f,.98f,.76f),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
+   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.04f,.05f,.08f,.58f):new Color(.97f,.97f,.98f,.62f),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
    panelWin.Add(root);
    // BelAir OS's own wallpaper, cropped to the panel, under the same veil as its inner pages
    string wall=usePanelWall?PanelWallpaper():"";Tlog("panel theme dark="+pDark+" wall="+(wall==""?"none":wall+" "+(File.Exists(wall)?new FileInfo(wall).Length:0)));
@@ -430,6 +430,8 @@ public sealed class QuickLaunch : NUIApplication {
    panelBody=new View{Position2D=new Position2D(0,0),Size2D=new Size2D(panelW,panelH)};root.Add(panelBody);
    panelTab=Math.Max(0,Math.Min(panelTabs.Length-1,tab));BuildPanelTab(true);
    panelWin.KeyEvent+=OnPanelKey;panelWin.Show();
+   // compositor blur of the picture behind the panel (Tizen 10 NUI); the panel stays translucent over it
+   try{panelWin.BlurInfo=new WindowBlurInfo(WindowBlurType.Background,48,44);Tlog("panel blur on");}catch(Exception bx){Tlog("panel blur "+bx.GetType().Name);}
    IntPtr hnd=NativeWindow(panelWin);int grabbedKeys=0;
    if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)if(ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabExclusive))grabbedKeys++;
    panelLastKey=DateTime.UtcNow;
@@ -455,17 +457,44 @@ public sealed class QuickLaunch : NUIApplication {
  // Maison tab: one card per room (as in Apple Home / Home Assistant area cards), two columns. Each device is a
  // row: dot, name, state on the right. Lamps first, then the room's shutter. Unknown rooms go under "Autres".
  static readonly string[] roomOrder={"Salon","Cuisine","Chambre","Bureau","Couloir","Entrée","Salle de bain"};
- static string RoomOf(string name){int i=name.IndexOf(" · ");string head=i>0?name.Substring(0,i):name;return roomOrder.Contains(head)?head:"Autres";}
- static string ShortName(string name,string room){int i=name.IndexOf(" · ");if(i>0&&room!="Autres")return name.Substring(i+3);return room!="Autres"&&name==room?"Lumière":name;}
+ // Rooms come from Home Assistant's areas (one template call, cached); the "Room · Lamp" name is the fallback.
+ static readonly Dictionary<string,string> haAreas=new Dictionary<string,string>();static bool areasLoaded;static DateTime areasAsked=DateTime.MinValue;
+ static string AreasFile(){return System.IO.Path.Combine(SharedDir("config"),"areas.txt");}
+ static void LoadAreas(){if(areasLoaded)return;areasLoaded=true;try{foreach(var l in File.ReadAllLines(AreasFile())){int i=l.IndexOf('=');if(i>0)haAreas[l.Substring(0,i)]=l.Substring(i+1);}}catch{}}
+ static bool FetchAreas(IEnumerable<string> ids){
+  try{
+   var list=ids.Where(x=>Regex.IsMatch(x,@"^[a-z_]+\.[a-z0-9_]+$")).ToList();if(list.Count==0)return false;
+   string tpl="{{ {"+string.Join(",",list.Select(x=>"'"+x+"': (area_name('"+x+"') or '')"))+"} | tojson }}";
+   string raw=HaPostJson("/api/template",JsonSerializer.Serialize(new{template=tpl}));if(raw==null)return false;
+   var next=new Dictionary<string,string>();
+   using(var doc=JsonDocument.Parse(raw))foreach(var p in doc.RootElement.EnumerateObject())next[p.Name]=p.Value.GetString()??"";
+   bool changed=next.Count!=haAreas.Count||next.Any(kv=>!haAreas.TryGetValue(kv.Key,out var v)||v!=kv.Value);
+   if(changed){lock(haAreas){haAreas.Clear();foreach(var kv in next)haAreas[kv.Key]=kv.Value;}try{File.WriteAllLines(AreasFile(),next.Select(kv=>kv.Key+"="+kv.Value));}catch{}}
+   Tlog("areas "+next.Count+(changed?" changed":" same"));return changed;
+  }catch(Exception x){Tlog("areas "+x.GetType().Name);return false;}
+ }
+ static string RoomOf(string name,string id=null){
+  if(id!=null){string a;lock(haAreas){haAreas.TryGetValue(id,out a);}if(!string.IsNullOrWhiteSpace(a))return a;}
+  int i=name.IndexOf(" · ");string head=i>0?name.Substring(0,i):name;return roomOrder.Contains(head)?head:"Autres";
+ }
+ static string ShortName(string name,string room){
+  if(room=="Autres")return name;
+  int sep=name.IndexOf(" · ");if(sep>0)return name.Substring(sep+3);
+  if(name==room||roomOrder.Contains(name))return "Lumière";
+  return name;
+ }
  void BuildHomeTab(){
   var defs=PanelDefs();int w=panelW;
   if(defs.Count==0){panelBody.Add(PL("Ouvrez BelAir OS une fois pour charger la maison.",40,140,w-80,40,22,pSoft));return;}
   var items=defs.Where(d=>d[0]=="light"||d[0]=="switch"||d[0]=="cover").ToList();
-  var rooms=items.Select(d=>RoomOf(d[2])).Distinct().OrderBy(r=>{int i=Array.IndexOf(roomOrder,r);return i<0?99:i;}).ToList();
+  LoadAreas();
+  if((DateTime.UtcNow-areasAsked).TotalSeconds>20){areasAsked=DateTime.UtcNow;var ids=items.Select(d=>d[1]).ToList();int tab=panelTab;
+   Task.Run(()=>{if(FetchAreas(ids))panelUi.Enqueue(()=>{if(panelWin!=null&&panelTab==tab&&panelLamp==null){string keep=panelSel>=0&&panelSel<panelItems.Count?panelItems[panelSel].Id:null;BuildPanelTab(false);int j=panelItems.FindIndex(x=>x.Id==keep);if(j>=0){panelSel=j;PaintPanel();}}});});}
+  var rooms=items.Select(d=>RoomOf(d[2],d[1])).Distinct().OrderBy(r=>{int i=Array.IndexOf(roomOrder,r);return i<0?(r=="Autres"?100:50):i;}).ThenBy(r=>r).ToList();
   int gap=14,cw=(w-80-gap)/2,rh=44,top=112;int[] colY={top,top};
   var cardBg=pDark?new Color(.10f,.10f,.12f,.90f):new Color(1,1,1,.92f);
   foreach(var room in rooms){
-   var list=items.Where(d=>RoomOf(d[2])==room).OrderBy(d=>d[0]=="cover"?1:0).ToList();
+   var list=items.Where(d=>RoomOf(d[2],d[1])==room).OrderBy(d=>d[0]=="cover"?1:0).ToList();
    int col=colY[0]<=colY[1]?0:1,x=40+col*(cw+gap),y=colY[col],h=50+list.Count*rh+10;
    var card=new View{Position2D=new Position2D(x,y),Size2D=new Size2D(cw,h),CornerRadius=new Vector4(24,24,24,24),BackgroundColor=cardBg,BorderlineWidth=1,BorderlineColor=pDark?new Color(1,1,1,.10f):new Color(0,0,0,.06f)};
    panelBody.Add(card);
