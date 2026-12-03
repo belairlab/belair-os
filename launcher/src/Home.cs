@@ -4485,6 +4485,32 @@ public sealed class QuietHome : NUIApplication
  void ShowRainLine(){if(weatherRain==null||weatherRange==null)return;bool r=RainSoon();weatherRain.Opacity=r?1:0;weatherRange.Opacity=r?0:1;}
  Color RainColor(){return rainSlots.Count>=5&&rainSlots.Take(5).Any(x=>x.Value>=0.1)?new Color(.18f,.50f,.93f,1):muted;}
  // Keeps BelAir's helper listening for banners (Home Assistant messages, Félix, rain) whatever is on screen.
+ // The panel (in the helper) follows BelAir OS's look: theme, accent and wallpaper. A small SVG wallpaper is sent inline,
+ // a poster from the helper's own cache by path. Its own request, so the watch
+ // message never fails because of it.
+ void SendPanelTheme()
+ {
+  string theme="dark="+(dark?"1":"0")+";accent="+HexOf(accent)+";base="+(prefWall>=4?WallBase():"");
+  string wf=prefWall==2?WallPoster():ArtWallFile(),inline="";
+  try{
+   if(wf!=""&&File.Exists(wf)){
+    // files Home writes keep Home's security label and the helper could not read them: SVG walls go inline,
+    // a Plex poster already lives in the helper's own folder and goes by path
+    string ext=System.IO.Path.GetExtension(wf).ToLowerInvariant();
+    if(ext==".svg"&&new FileInfo(wf).Length<90000)inline=File.ReadAllText(wf);
+    else if(wf.Contains("com.samsung.tv.quicklaunch"))theme+=";wallpath="+wf;
+   }
+  }catch{}
+  IntPtr c;int r=app_control_create(out c);
+  if(r==0){try{
+   r=app_control_set_app_id(c,"com.samsung.tv.quicklaunch");
+   if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");
+   if(r==0)r=app_control_add_extra_data(c,"quiet_panel_theme",theme);
+   if(r==0&&inline!="")r=app_control_add_extra_data(c,"quiet_panel_wall",inline);
+   if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);
+  }finally{app_control_destroy(c);}}
+  WriteState("panel_theme:"+r+(theme.Contains("wall=")?":copied":inline!=""?":inline":":none"));
+ }
  void SendWatch()
  {
   IntPtr c;int r=app_control_create(out c);
@@ -4496,6 +4522,7 @@ public sealed class QuietHome : NUIApplication
    if(r==0)r=app_control_add_extra_data(c,"quiet_panel",PanelText());
    if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);
   }finally{app_control_destroy(c);}}
+  try{SendPanelTheme();}catch{}
  }
  void PlayPlex(PlexItem item)
  {
