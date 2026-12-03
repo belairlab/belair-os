@@ -36,7 +36,7 @@ public sealed class QuietHome : NUIApplication
  DateTime lastMediaRequest=DateTime.MinValue,lastHubRequest=DateTime.MinValue,lastFelixRequest=DateTime.MinValue;
  TextLabel heroTop,heroTitle,heroSub,heroTime;View heroArt,heroBar,heroFill;string heroArtPath="";
  readonly Dictionary<string,string> felix=new Dictionary<string,string>();readonly List<string[]> felixButtons=new List<string[]>();string felixMap="",felixStamp="";bool felixLoaded;
- string prefTheme="auto",briefDate="";int prefAccent,prefWall;bool prefBrief=true,prefRotate;string wallKind="";
+ string prefTheme="auto",briefDate="";int prefAccent,prefWall;bool prefBrief=true,prefRotate,prefGuard=true;string wallKind="";
  View briefRoot;Tizen.NUI.Timer briefTimer;readonly Dictionary<string,TextLabel[]> briefCards=new Dictionary<string,TextLabel[]>();TextLabel briefClock;
  static readonly string[] accentNames={"Indigo","Bleu","Vert","Ambre","Rose","Graphite","Rouille"};
  static readonly float[][] accentLight={new[]{.24f,.29f,.72f},new[]{.04f,.42f,.84f},new[]{.09f,.50f,.33f},new[]{.76f,.43f,.04f},new[]{.80f,.20f,.45f},new[]{.25f,.27f,.31f},new[]{.76f,.31f,.15f}};
@@ -987,6 +987,8 @@ public sealed class QuietHome : NUIApplication
  const string fwAutoKey="db/menu/support/softwareupdate/autoupdate",appsAutoKey="db/apps/auto_update",otnKey="db/menu/support/softwareupdate/enable_standaloneOTN";
  void UpdateGuard()
  {
+  // "updateguard=0" in the prefs: the owner chose to let Samsung's upgrade through; no settings are forced, no banner.
+  if(!prefGuard){lastGuard=DateTime.Now;swuAlert=false;guardOk=false;try{File.WriteAllText("/tmp/quiet-update-guard.txt",DateTime.Now.ToString("o")+" guard=off (owner choice)\n");}catch{}return;}
   lastGuard=DateTime.Now;var notes=new List<string>();bool fwOff=false,appsOff=false,otnOff=true;
   try{
    int fw;if(vconf_get_int(fwAutoKey,out fw)==0){
@@ -2953,6 +2955,7 @@ public sealed class QuietHome : NUIApplication
    else if(key=="wall"&&int.TryParse(v,out n))prefWall=Math.Max(0,Math.Min(rotateIndex-1,n));
    else if(key=="rotate")prefRotate=v=="1";
    else if(key=="brief")prefBrief=v!="0";
+   else if(key=="updateguard")prefGuard=v!="0";
    else if(key=="briefDate")briefDate=v;
    else if(key.StartsWith("remap.")&&v!="")remapRules[key.Substring(6)]=v;
   }}catch{}
@@ -2962,7 +2965,7 @@ public sealed class QuietHome : NUIApplication
  const int rotateIndex=9;static readonly int[] rotateWalls={3,4,5,6,7,8};
  static int RotWall(){return rotateWalls[(int)((DateTime.Now-new DateTime(2026,1,1)).TotalHours)%rotateWalls.Length];}
  void SetWall(int i){if(i>=rotateIndex){prefRotate=true;prefWall=RotWall();}else{prefRotate=false;prefWall=Math.Max(0,i);}if(prefWall==2&&plexItems.Count==0)RequestExtra(true,true,false);}
- void SavePrefs(){try{File.WriteAllText(PrefsPath(),"theme="+prefTheme+"\naccent="+prefAccent+"\nwall="+prefWall+"\nrotate="+(prefRotate?"1":"0")+"\nbrief="+(prefBrief?"1":"0")+"\nbriefDate="+briefDate+"\n"+string.Concat(remapRules.Select(kv=>"remap."+kv.Key+"="+kv.Value+"\n")));}catch{}}
+ void SavePrefs(){try{File.WriteAllText(PrefsPath(),"theme="+prefTheme+"\naccent="+prefAccent+"\nwall="+prefWall+"\nrotate="+(prefRotate?"1":"0")+"\nbrief="+(prefBrief?"1":"0")+"\nbriefDate="+briefDate+"\nupdateguard="+(prefGuard?"1":"0")+"\n"+string.Concat(remapRules.Select(kv=>"remap."+kv.Key+"="+kv.Value+"\n")));}catch{}}
  // ---- Configuration: remote shortcuts and privacy switches, in a side sheet that slides in.
  // Rules live in Home's prefs and are sent to the helper, which grabs the keys and owns the stop files. ----
  bool configOpen,configSlideIn,configClosing;int configRow;View configSheet,configDim,configFocus;Tizen.NUI.Timer remapSendTimer;
