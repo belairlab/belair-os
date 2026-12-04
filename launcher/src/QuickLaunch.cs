@@ -177,7 +177,12 @@ public sealed class QuickLaunch : NUIApplication {
   if(System.Threading.Interlocked.Exchange(ref checking,1)==1)return;
   Task.Run(()=>{try{CheckRain();}catch{}finally{System.Threading.Interlocked.Exchange(ref checking,0);}});
  }
- static void Alert(string title,string body,string icon,string timeout="0"){pendingAlerts.Enqueue(new[]{title,body,icon,timeout});Tlog("alert "+title);}
+ // Alerts come from background threads: a Home Assistant picture is fetched here, so showing the banner on the main
+ // thread (which also answers the Home key) never waits on the network.
+ static void Alert(string title,string body,string icon,string timeout="0"){
+  if(Regex.IsMatch(icon??"",@"^[a-z_]+\.[a-z0-9_]+$")){string pic=BannerPicture(icon);icon=pic!=""?pic:"info";}
+  pendingAlerts.Enqueue(new[]{title,body,icon,timeout});Tlog("alert "+title);
+ }
  // Rain within the hour (Open-Meteo, 15-minute steps), once per shower.
  static void CheckRain(){
   if((DateTime.UtcNow-lastRainCheck).TotalMinutes<15)return;

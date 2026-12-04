@@ -712,7 +712,8 @@ public sealed class QuietHome : NUIApplication
     }
     if(liveOn)live.Attach(13);else live.Detach();
     heroTop=Text("ENTRÉE ACTIVE",96+dx,312,1100,34,22,muted,"Semibold");
-    heroTitle=Text("Apple TV",90+dx,344,1300-dx/2,140,104,ink,"Display");heroTitle.Ellipsis=false;
+    // the title stops before the wallpaper's drawing on the right (x 1000) and wraps on two lines
+    heroLive=liveOn;heroTitle=Text("Apple TV",90+dx,344,HeroTextRight-90-dx,140,104,ink,"Display");heroTitle.MultiLine=true;heroTitle.LineWrapMode=LineWrapMode.Word;heroTitle.Ellipsis=true;
     heroSub=Text("",96+dx,486,1100,40,28,muted,"Medium");
     heroBar=(View)Add(new View{Position2D=new Position2D(96+dx,548),Size2D=new Size2D(HeroBarW,6),BackgroundColor=new Color(1,1,1,.25f),CornerRadius=new Vector4(3,3,3,3),Opacity=0});
     heroFill=new View{Size2D=new Size2D(0,6),BackgroundColor=white,CornerRadius=new Vector4(3,3,3,3)};heroBar.Add(heroFill);
@@ -3405,7 +3406,7 @@ public sealed class QuietHome : NUIApplication
  bool pickerOpen,pickerClosing;int pickerSel,pickerScroll;List<string[]> pickerItems=new List<string[]>();View pickerPanel,pickerList,pickerFocus;
  readonly List<string> atvApps=new List<string>();
  readonly LiveTv live=new LiveTv();
- string atvState="";
+ string atvState="";int atvMiss;
  // The Apple TV's picture and sound live in the Accueil hero, when the TV is on HDMI 1 and the Apple TV is awake.
  bool LiveWanted()
  {
@@ -4025,7 +4026,8 @@ public sealed class QuietHome : NUIApplication
     nowChanged=(next==null)!=(nowPlaying==null)||next!=null&&(next.Title!=nowPlaying.Title||next.Sub!=nowPlaying.Sub||next.State!=nowPlaying.State||next.Image!=nowPlaying.Image);
     nowPlaying=next;
    }
-   string atv=JStr(root,"Atv");bool atvChanged=atv!=""&&atv!=atvState;if(atv!="")atvState=atv;
+   string atv=JStr(root,"Atv");if(atv=="")atvMiss++;else atvMiss=0;if(atv==""&&atvMiss>=3)atv="unavailable"; // Home Assistant silent three times: no live frame
+   bool atvChanged=atv!=""&&atv!=atvState;if(atv!="")atvState=atv;
    if(atvChanged&&page==0&&homeShelf==0&&!isPaused&&LiveWanted()!=live.Attached)nowChanged=true;
    if(root.TryGetProperty("Items",out var noItems)&&noItems.ValueKind==JsonValueKind.Null&&!mediaLoaded){plexOffline=true;itemsChanged=true;}
    if(root.TryGetProperty("Items",out var items)&&items.ValueKind==JsonValueKind.Array){plexOffline=false;
@@ -4062,7 +4064,7 @@ public sealed class QuietHome : NUIApplication
  bool heroDemo;
  // Test entry only (show:herodemo): pretend a Plex title is playing so the full-screen backdrop can be checked.
  void ApplyHeroDemo(){heroDemo=false;var it=plexItems.FirstOrDefault(x=>x.Image!="");if(it==null)return;nowPlaying=new NowItem{Source="Apple TV",App="Plex",Title=it.Title,Sub=it.Sub,State="playing",Image=it.Image,Dur=5400,Pos=2100,Updated=""};BuildPage();}
- const int HeroBarW=260;
+ const int HeroBarW=260,HeroTextRight=1000;bool heroLive;
  void UpdateHero()
  {
   if(heroTitle==null)return;var np=nowPlaying;
@@ -4072,11 +4074,11 @@ public sealed class QuietHome : NUIApplication
   var big=onImage?white:ink;var soft=onImage?new Color(1,1,1,.82f):muted;
   heroTop.TextColor=soft;heroTitle.TextColor=big;heroSub.TextColor=soft;heroTime.TextColor=soft;
   if(np==null){
-   heroTop.Text="ENTRÉE ACTIVE · HDMI 1";heroTitle.Text="Apple TV";heroTitle.PixelSize=104;heroSub.Text="Rien en lecture";
+   heroTop.Text="ENTRÉE ACTIVE · HDMI 1";heroTitle.Text="Apple TV";heroTitle.PixelSize=heroLive?88:104;heroSub.Text="Rien en lecture";
    heroBar.Opacity=0;heroTime.Text="";if(heroButton!=null)heroButton.Text="Passer sur l’Apple TV";SetHeroArt("");return;
   }
   heroTop.Text=(np.State=="playing"?"EN LECTURE":"EN PAUSE")+(np.App!=""?" · "+np.App.ToUpperInvariant():"");
-  string title=Clip(np.Title,34);heroTitle.Text=title;heroTitle.PixelSize=title.Length>22?52:64;
+  string title=Clip(np.Title,34);heroTitle.Text=title;heroTitle.PixelSize=heroLive?(title.Length>16?48:64):title.Length>22?52:64;
   heroSub.Text=Clip(np.Sub,60);
   if(np.Dur>60){double pos=NowPosition();heroBar.Opacity=1;heroBar.BackgroundColor=onImage?new Color(1,1,1,.28f):Sf(.84f,.86f,.9f,1);heroFill.BackgroundColor=onImage?white:accent;heroFill.Size2D=new Size2D((int)(HeroBarW*Math.Max(0,Math.Min(1,pos/np.Dur))),6);int left=(int)Math.Round((np.Dur-pos)/60);heroTime.Text=left<=0?"Bientôt fini":left>=60?"Reste "+left/60+" h "+(left%60).ToString("00"):"Reste "+left+" min";}
   else{heroBar.Opacity=0;heroTime.Text="";}
