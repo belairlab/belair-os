@@ -324,7 +324,7 @@ public sealed class QuietHome : NUIApplication
    string st,res;e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy_state",out st);if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_config_result",out res))res=null;string ap;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_atv_apps",out ap))ap=null;ReceiveConfig(st,res,ap);
   }else Home("home_request");
  }
- protected override void OnPause(){base.OnPause();isPaused=true;live.Hide();appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");var tt=new Tizen.NUI.Timer(4000);tt.Tick+=(o,e)=>{if(isPaused)TrimMemory();return false;};tt.Start();}
+ protected override void OnPause(){base.OnPause();isPaused=true;live.Hide();RemoveLiveHole();appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");var tt=new Tizen.NUI.Timer(4000);tt.Tick+=(o,e)=>{if(isPaused)TrimMemory();return false;};tt.Start();}
  void CloseOverlays(){appearOpen=false;newsMenuOpen=false;newsDetailOpen=false;quoteDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;lineDetailOpen=false;coverPopupOpen=false;lightOpen=false;catalogOpen=false;pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;editing="";}
  void Home(string activity){clockTimer?.Start();RefreshSource();if(tabs!=null){bool unchanged=page==0&&area==1&&editing==""&&selected==SourceIndex()&&!newsMenuOpen&&!factDetailOpen&&!lightOpen&&!coverPopupOpen&&!pictureOpen&&!cleanOpen;page=0;area=1;CloseOverlays();selectedForecastHour=-1;selectedForecastDay=-1;selected=SourceIndex();if(!unchanged)BuildPage();RequestDue();MaybeBrief();WriteState(activity);}}
  void OpenSettings(string activity){clockTimer?.Start();page=2;area=1;selected=0;editing="";newsMenuOpen=false;newsDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;selectedForecastHour=-1;selectedForecastDay=-1;BuildPage();WriteState(activity);}
@@ -682,7 +682,7 @@ public sealed class QuietHome : NUIApplication
   var stopwatch=Stopwatch.StartNew();
   if(focusAnimation!=null){focusAnimation.Stop();focusAnimation.Dispose();focusAnimation=null;}
   ClearWeatherAnimations();ClearRainAnimations();hourCards.Clear();dayCards.Clear();
-  ParkArtwork();pageArtworkCold=0;
+  RemoveLiveHole();ParkArtwork();pageArtworkCold=0;
   foreach(var v in scene){Window.Default.Remove(v);v.Dispose();}scene.Clear();slots.Clear();restBg.Clear();backlightHint=null;ihTop=null;homeSensorValue=null;weatherRain=null;metroFoot=null;weatherGlyphs.Clear();weatherCard=null;weatherIcon=null;weatherSlotIndex=-1;metroCard=null;metroSlotIndex=-1;marketSlotIndex=-1;factSlotIndex=-1;newsButtonSlotIndex=-1;newsCategorySlotStart=-1;newsArticleSlotStart=-1;newsTopTitle=null;marketHeadline=null;marketValue=null;marketChange=null;marketTime=null;marketSub=null;marketChartHost=null;cinemaState=null;felixState=null;cinemaCard=null;cinemaDot=null;factBody=null;metroStatus=null;metroNationTime=null;metroEtoileTime=null;weatherPlace=null;weatherTemperature=null;weatherCondition=null;weatherRange=null;heroTop=null;heroTitle=null;heroBackdrop=null;heroBackdropImage=null;heroButton=null;heroSub=null;heroTime=null;heroArt=null;heroBar=null;heroFill=null;heroArtPath="";worldParis=null;worldBa=null;
   if(page!=0)homeShelf=0;
   AddWallpaper();
@@ -3395,7 +3395,12 @@ public sealed class QuietHome : NUIApplication
   uint n=liveHole.RendererCount;if(n>0)liveHole.GetRendererAt(0).BlendMode=0;
   LiveTv.Log("hole "+x+","+y+" "+w+"x"+h+" renderers="+n);
  }
- void RemoveLiveHole(){if(liveHole==null)return;scene.Remove(liveHole);liveHole.Unparent();liveHole.Dispose();liveHole=null;}
+ void RemoveLiveHole()
+ {
+  if(liveHole==null)return;
+  try{scene.Remove(liveHole);liveHole.Unparent();liveHole.Dispose();}catch{}
+  liveHole=null;try{Window.Default.SetTransparency(false);}catch{}LiveTv.Log("hole removed");
+ }
  const int pickerRowH=60,pickerVisible=12;
  static readonly Dictionary<string,string> remapMatch=new Dictionary<string,string>{{"XF86Netflix","netflix"},{"XF86Amazon","prime"},{"XF86Disney","disney"},{"XF86KeyYouTube","youtube"},{"XF86KeyTVPlus","tv plus"}};
  List<string[]> PickerItems(string key)
