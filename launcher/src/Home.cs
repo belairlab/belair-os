@@ -220,6 +220,10 @@ public sealed class QuietHome : NUIApplication
  [DllImport("libcapi-appfw-app-control.so.0")] static extern int app_control_add_extra_data(IntPtr app,string key,string value);
  [DllImport("libcapi-appfw-app-control.so.0")] static extern int app_control_send_launch_request(IntPtr app,IntPtr cb,IntPtr data);
  [DllImport("libcapi-appfw-app-control.so.0")] static extern int app_control_destroy(IntPtr app);
+ [DllImport("libc.so.6")] static extern int malloc_trim(UIntPtr pad);
+ // Give freed managed and native memory back to the system; the TV is short of RAM.
+ static void TrimMemory(){try{GC.Collect(2,GCCollectionMode.Forced,true,true);GC.WaitForPendingFinalizers();GC.Collect();malloc_trim(UIntPtr.Zero);}catch{}}
+ [DllImport("libcapi-appfw-app-manager.so.0")] static extern int app_manager_is_running(string appId,out byte running);
  [DllImport("libcapi-media-sound-manager-tv.so.0")] static extern int sound_manager_get_master_volume(out int value);
  [DllImport("libcapi-media-sound-manager-tv.so.0")] static extern int sound_manager_set_master_volume(int value);
  [DllImport("libcapi-media-sound-manager-tv.so.0")] static extern int sound_manager_get_master_mute(out int value);
@@ -244,7 +248,7 @@ public sealed class QuietHome : NUIApplication
   facts=new List<string>(randomFacts);factIndex=new Random(Environment.TickCount).Next(facts.Count);lastFactUpdate=DateTime.Now;
   RefreshSource();selected=SourceIndex();BuildPage();
   clockTimer=new Tizen.NUI.Timer(30000);
-  clockTimer.Tick+=(s,e)=>{if(clock!=null)clock.Text=DateTime.Now.ToString("HH:mm");UpdateWorldClock();if(DateTime.Now-lastGuard>=TimeSpan.FromMinutes(guardRuns<2?3:10))UpdateGuard();if(briefClock!=null)briefClock.Text=DateTime.Now.ToString("HH:mm");if(WantDark()!=dark){ApplyTheme();BuildPage();}else if(prefWall==1&&WallKind()!=wallKind&&editing==""&&!coverPopupOpen)BuildPage();if(prefRotate&&prefWall!=RotWall()&&editing==""&&!lightOpen&&!appearOpen&&!coverPopupOpen&&!newsMenuOpen&&!pictureOpen&&!cleanOpen&&!configOpen){prefWall=RotWall();SavePrefs();ApplyTheme();BuildPage();}if(!isPaused&&ambientRoot==null&&briefRoot==null&&editing==""&&(DateTime.Now-lastInput).TotalSeconds>=AmbientDelay())OpenAmbient();RequestDue();UpdateHero();if(page==0&&!factDetailOpen&&DateTime.Now-lastFactUpdate>=TimeSpan.FromMinutes(15))RotateFact();return true;};clockTimer.Start();RequestHomeData();lastSensorRequest=DateTime.Now;RequestHaStates();MaybeBrief();SendWatch();WriteState("created");
+  clockTimer.Tick+=(s,e)=>{if(clock!=null)clock.Text=DateTime.Now.ToString("HH:mm");UpdateWorldClock();if(DateTime.Now-lastGuard>=TimeSpan.FromMinutes(guardRuns<2?3:10))UpdateGuard();if(briefClock!=null)briefClock.Text=DateTime.Now.ToString("HH:mm");if(WantDark()!=dark){ApplyTheme();BuildPage();}else if(prefWall==1&&WallKind()!=wallKind&&editing==""&&!coverPopupOpen)BuildPage();if(prefRotate&&prefWall!=RotWall()&&editing==""&&!lightOpen&&!appearOpen&&!coverPopupOpen&&!newsMenuOpen&&!pictureOpen&&!cleanOpen&&!configOpen){prefWall=RotWall();SavePrefs();ApplyTheme();BuildPage();}if(!isPaused&&ambientRoot==null&&briefRoot==null&&editing==""&&(DateTime.Now-lastInput).TotalSeconds>=AmbientDelay())OpenAmbient();RequestDue();UpdateHero();if(page==0&&!factDetailOpen&&DateTime.Now-lastFactUpdate>=TimeSpan.FromMinutes(15))RotateFact();return true;};clockTimer.Start();RequestHomeData();lastSensorRequest=DateTime.Now;RequestHaStates();MaybeBrief();SendWatch();StartHelperWatch();WriteState("created");
  }
  protected override void OnResume(){base.OnResume();isPaused=false;lastInput=DateTime.Now;clockTimer?.Start();UpdateGuard();if(tabs!=null&&WantDark()!=dark){ApplyTheme();BuildPage();}bool themeDue=WantDark()!=dark;if(themeDue)ApplyTheme();bool rebuild=(themeDue||usageDirty&&(page==0||page==1))&&tabs!=null;usageDirty=false;if(rebuild)BuildPage();if(page==6)StartSystemTimer();RefreshSource();if(tabs!=null&&page==2){RefreshSettings();UpdateFocus(false);}RequestDue();MaybeBrief();SendWatch();WriteState("resumed");}
  protected override void OnAppControlReceived(AppControlReceivedEventArgs e)
@@ -315,7 +319,7 @@ public sealed class QuietHome : NUIApplication
    string st,res;e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy_state",out st);if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_config_result",out res))res=null;string ap;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_atv_apps",out ap))ap=null;ReceiveConfig(st,res,ap);
   }else Home("home_request");
  }
- protected override void OnPause(){base.OnPause();isPaused=true;appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");}
+ protected override void OnPause(){base.OnPause();isPaused=true;appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");var tt=new Tizen.NUI.Timer(4000);tt.Tick+=(o,e)=>{if(isPaused)TrimMemory();return false;};tt.Start();}
  void CloseOverlays(){appearOpen=false;newsMenuOpen=false;newsDetailOpen=false;quoteDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;lineDetailOpen=false;coverPopupOpen=false;lightOpen=false;catalogOpen=false;pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;editing="";}
  void Home(string activity){clockTimer?.Start();RefreshSource();if(tabs!=null){bool unchanged=page==0&&area==1&&editing==""&&selected==SourceIndex()&&!newsMenuOpen&&!factDetailOpen&&!lightOpen&&!coverPopupOpen&&!pictureOpen&&!cleanOpen;page=0;area=1;CloseOverlays();selectedForecastHour=-1;selectedForecastDay=-1;selected=SourceIndex();if(!unchanged)BuildPage();RequestDue();MaybeBrief();WriteState(activity);}}
  void OpenSettings(string activity){clockTimer?.Start();page=2;area=1;selected=0;editing="";newsMenuOpen=false;newsDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;selectedForecastHour=-1;selectedForecastDay=-1;BuildPage();WriteState(activity);}
@@ -4510,6 +4514,21 @@ public sealed class QuietHome : NUIApplication
    if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);
   }finally{app_control_destroy(c);}}
   WriteState("panel_theme:"+r+(theme.Contains("wall=")?":copied":inline!=""?":inline":":none"));
+ }
+ // The helper holds the Home key and the panel. The system can end it under memory pressure while
+ // BelAir OS sits in the background, so check it on a timer that keeps running when paused.
+ Tizen.NUI.Timer helperWatch;int helperTicks;
+ void StartHelperWatch(){
+  if(helperWatch!=null)return;
+  helperWatch=new Tizen.NUI.Timer(20000);
+  helperWatch.Tick+=(o,e)=>{
+   helperTicks++;byte run;int r=app_manager_is_running("com.samsung.tv.quicklaunch",out run);
+   if(r==0&&run!=0)return true;
+   if(r!=0&&helperTicks%6!=0)return true; // state unknown: resend once every two minutes
+   try{SendWatch();}catch{}
+   try{var f="/tmp/belair-helper-watch.txt";if(File.Exists(f)&&new FileInfo(f).Length>8000)File.Delete(f);File.AppendAllText(f,DateTime.Now.ToString("s")+" relaunch r="+r+"\n");}catch{}
+   return true;};
+  helperWatch.Start();
  }
  void SendWatch()
  {

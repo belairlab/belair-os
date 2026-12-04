@@ -28,6 +28,9 @@ public sealed class QuickLaunch : NUIApplication {
  sealed class MarketQuote { public string Symbol="",Name=""; public double Price,Previous; public long Time; public List<double> Points=new List<double>(); public List<long> Times=new List<long>(); }
  sealed class NewsSection { public string Name=""; public List<NewsArticle> Items=new List<NewsArticle>(); }
  sealed class NewsSummary { public string Updated=""; public List<NewsSection> Sections=new List<NewsSection>(); }
+ [DllImport("libc.so.6")] static extern int malloc_trim(UIntPtr pad);
+ // Give freed managed and native memory back to the system; the TV is short of RAM.
+ static void TrimMemory(){try{GC.Collect(2,GCCollectionMode.Forced,true,true);GC.WaitForPendingFinalizers();GC.Collect();malloc_trim(UIntPtr.Zero);}catch{}}
  [DllImport("libcapi-appfw-app-control.so.0")] static extern int app_control_create(out IntPtr c);
  [DllImport("libcapi-appfw-app-control.so.0")] static extern int app_control_set_app_id(IntPtr c,string id);
  [DllImport("libcapi-appfw-app-control.so.0")] static extern int app_control_set_operation(IntPtr c,string op);
@@ -598,6 +601,7 @@ public sealed class QuickLaunch : NUIApplication {
   EndHold();panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
   if(panelHeld){panelHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
   Tlog("panel closed");
+  var t=new Tizen.NUI.Timer(1500);t.Tick+=(o,e)=>{if(panelWin==null)TrimMemory();return false;};t.Start();
  }
  void PaintPanel(){
   for(int i=0;i<panelItems.Count;i++){var it=panelItems[i];bool f=i==panelSel;
