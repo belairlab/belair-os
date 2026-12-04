@@ -2,74 +2,105 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
+using Tizen.NUI;
+using Tizen.NUI.BaseComponents;
 
-// Live picture of an input inside a window, as Samsung's own Home does on its source tiles: the TV service previews
-// the source and scales the main video into a rectangle, and a hole in the window (pixels written transparent,
-// without blending) lets the video plane show through. Reached by reflection, so the build needs no Samsung
-// assembly; any failure leaves the page as it was.
+// Live picture and sound of the current input inside a frame of the page, the way Samsung's own Home plays the source
+// in its tiles: a FLUX VideoCanvasView marks where the video goes and, given a TVWindowControlAPI as its player, keeps
+// the video geometry in step with the view; an exclusive AV session is opened, the input is set as this app's preview
+// source, the main video is attached to this window's resource id, and video and sound are unmuted (the TV mutes them while an app is in front).
+// The TV service answers through the main loop, so its calls run one after another on a worker thread; it returns 1
+// on success. Reached by reflection, so the build needs no Samsung assembly; any failure leaves the page as it was.
 sealed class LiveTv
 {
  public const string LogFile="/tmp/belair-live.txt";
- object src,video;Type sourceEnum;int screenW;
- public bool Shown,Previewing;
- public static void Log(string s){try{File.AppendAllText(LogFile,DateTime.Now.ToString("HH:mm:ss ")+s+"\n");}catch{}}
+ Assembly tvs,flux;object main,av,player;View canvas;bool attached;readonly System.Collections.Generic.Dictionary<string,uint> hints=new System.Collections.Generic.Dictionary<string,uint>();Task queue=Task.CompletedTask;
+ public bool Attached=>attached;
+ public static void Log(string s){try{var f=new FileInfo(LogFile);if(f.Exists&&f.Length>20000)f.Delete();File.AppendAllText(LogFile,DateTime.Now.ToString("HH:mm:ss ")+s+"\n");}catch{}}
  static string Err(Exception x){while(x is TargetInvocationException&&x.InnerException!=null)x=x.InnerException;return x.GetType().Name+": "+x.Message;}
 
- bool Init()
+ static object Call(object target,string name,params object[] args)
  {
-  if(video!=null)return true;
+  bool isStatic=target is Type;var t=isStatic?(Type)target:target.GetType();
+  var methods=isStatic?t.GetMethods(BindingFlags.Public|BindingFlags.Static):t.GetInterfaces().SelectMany(i=>i.GetMethods()).Concat(t.GetMethods());
+  return methods.First(mi=>mi.Name==name&&mi.GetParameters().Length==args.Length).Invoke(isStatic?null:target,args);
+ }
+ bool Load()
+ {
+  if(main!=null)return true;
+  try{tvs=Assembly.Load("Tizen.TV.Broadcast.TVService");flux=Assembly.Load("Tizen.TV.FLUX");main=Enum.ToObject(tvs.GetType("Tizen.TV.Broadcast.TVService.Types.Profile",true),1);return true;}
+  catch(Exception e){Log("load "+Err(e));return false;}
+ }
+ object Create(string what)
+ {
+  var api=tvs.GetType("Tizen.TV.Broadcast.TVService.TVServiceAPI",true);
+  return api.GetMethod(what).Invoke(api.GetMethod("Instance").Invoke(null,null),new object[]{main,(ushort)0});
+ }
+ int SetXWindow(uint id){var video=Create("CreateVideoControl");try{return (int)Call(video,"SetXWindow",id);}finally{(video as IDisposable)?.Dispose();}}
+ // Asks the TV service to keep playing the input as a preview (source -1 stops it), as Samsung's tiles do. The service
+ // only feeds a preview to the system Home, so the request names it (the owner's choice, 2026-12-04).
+ const string PreviewOwner="com.samsung.tv.csfs";
+ int Preview(int source)
+ {
+  var control=Create("CreateSourceControl");
   try{
-   var asm=Assembly.Load("Tizen.TV.Broadcast.TVService");
-   var apiType=asm.GetType("Tizen.TV.Broadcast.TVService.TVServiceAPI",true);
-   var api=apiType.GetMethod("Instance").Invoke(null,null);
-   var main=Enum.ToObject(asm.GetType("Tizen.TV.Broadcast.TVService.Types.Profile",true),1);
-   sourceEnum=asm.GetType("Tizen.TV.Broadcast.TVService.Types.Source",true);
-   src=apiType.GetMethod("CreateSourceControl").Invoke(api,new object[]{main,(ushort)0});
-   video=apiType.GetMethod("CreateVideoControl").Invoke(api,new object[]{main,(ushort)0});
-   int[] d=GetSize();screenW=d!=null&&d[3]>0?d[3]:1920;
-   Log("init ok default="+(d==null?"?":string.Join(",",d)));
+   if(source<0)return (int)Call(control,"StopPreviewSource");
+   var type=Enum.ToObject(tvs.GetType("Tizen.TV.Broadcast.TVService.Types.Source",true),source);
+   return (int)Call(control,"SetPreviewSource",type,PreviewOwner);
+  }finally{(control as IDisposable)?.Dispose();}
+ }
+ void Run(string what,Action a){queue=queue.ContinueWith(_=>{try{a();}catch(Exception e){Log(what+" "+Err(e));}});}
+
+ // The frame: parent gets the video view at x, y, w×h. Main thread.
+ public bool AddCanvas(View parent,int x,int y,int w,int h,float radius)
+ {
+  RemoveCanvas();if(!Load())return false;
+  try{
+   var vcv=flux.GetType("Tizen.TV.FLUX.VideoCanvasView",true);
+   canvas=(View)Activator.CreateInstance(vcv);canvas.Position2D=new Position2D(x,y);canvas.Size2D=new Size2D(w,h);
+   try{vcv.GetProperty("CornerRadius").SetValue(canvas,new Vector4(radius,radius,radius,radius));}catch{}
+   parent.Add(canvas);
+   player=Activator.CreateInstance(Assembly.Load("Tizen.TV.Broadcast.TVWindowControl").GetType("Tizen.TV.Broadcast.TVWindowControl.TVWindowControlAPI",true));
+   vcv.GetMethods().First(m=>m.Name=="SetPlayer"&&m.GetParameters().Length==1).Invoke(canvas,new[]{player});
+   Hint("wm.hwc.window","1");Hint("wm.hwc.dynamic_opaque_window","0");
+   Hint("wm.video.ignore.regular.aspect.ratio","1");Hint("wm.tvs.win.use.tvs","1");
    return true;
-  }catch(Exception x){Log("init "+Err(x));video=null;return false;}
+  }catch(Exception e){Log("canvas "+Err(e));RemoveCanvas();return false;}
  }
-
- // Calls an interface method by name and argument count; ref arguments come back in args.
- static int Call(object target,string name,object[] args)
+ // Window hints Samsung's Home sets for its video tiles: the compositor keeps the video plane under this window.
+ void Hint(string key,string value)
  {
-  var m=target.GetType().GetInterfaces().SelectMany(i=>i.GetMethods()).Concat(target.GetType().GetMethods())
-   .First(mi=>mi.Name==name&&mi.GetParameters().Length==args.Length);
-  var r=m.Invoke(target,args);return r is int i?i:0;
+  try{if(hints.TryGetValue(key,out var id))Window.Default.SetAuxiliaryHintValue(id,value);else hints[key]=Window.Default.AddAuxiliaryHint(key,value);}
+  catch(Exception e){Log("hint "+key+" "+Err(e));}
  }
-
- int[] GetSize(){var a=new object[]{0,0,0,0};int r=Call(video,"GetSize",a);return r==0?new[]{(int)a[0],(int)a[1],(int)a[2],(int)a[3]}:null;}
-
- public int CurrentSource()
+ public void RemoveCanvas()
  {
-  if(!Init())return -1;
-  try{var a=new object[]{Enum.ToObject(sourceEnum,0)};int r=Call(src,"GetCurrentSourceInfo",a);return r==0?Convert.ToInt32(a[0]):-1000+r;}
-  catch(Exception x){Log("source "+Err(x));return -1;}
+  if(canvas==null)return;
+  try{canvas.GetType().GetMethod("StopGeometryUpdate").Invoke(canvas,null);}catch{}
+  try{canvas.Unparent();canvas.Dispose();}catch{}
+  try{(player as IDisposable)?.Dispose();}catch{}
+  canvas=null;player=null;
  }
-
- // x, y, w, h in the 1920×1080 page; mode "size" scales the video already on screen, "preview" asks the TV service
- // to preview the input first (needed when another source or an app owns the main video).
- public bool Show(int source,int x,int y,int w,int h,string mode)
+ // The video: attached to this window while a frame is shown, given back to the TV viewer otherwise.
+ public void Attach(int source)
  {
-  if(!Init())return false;
-  try{
-   int cur=CurrentSource();
-   if(mode=="preview"&&!Previewing){int r=Call(src,"SetPreviewSource",new object[]{Enum.ToObject(sourceEnum,source),"com.samsung.tv.bixby-promotion"});Previewing=r==0;Log("preview "+source+" r="+r+" (current "+cur+")");}
-   double k=screenW/1920.0;
-   int s=Call(video,"SetSize",new object[]{(int)(x*k),(int)(y*k),(int)(h*k),(int)(w*k)});
-   var now=GetSize();Shown=s==0;
-   Log("size "+x+","+y+","+w+"x"+h+" k="+k+" r="+s+" now="+(now==null?"?":string.Join(",",now))+" current="+cur);
-   return Shown;
-  }catch(Exception e){Log("show "+Err(e));return false;}
+  if(attached||!Load())return;attached=true;
+  int rid;try{rid=(int)Call(flux.GetType("Tizen.TV.FLUX.TVWindow",true),"GetResourceID",Window.Default);}catch(Exception e){Log("resource "+Err(e));attached=false;return;}
+  var view=canvas;
+  Run("attach",()=>{
+   av??=Create("CreateAVControl");int s=(int)Call(av,"StartExclusiveAVSession");
+   int pv=Preview(source);
+   try{view?.GetType().GetMethod("StartGeometryUpdate").Invoke(view,null);}catch(Exception e){Log("geometry "+Err(e));}
+   int r=SetXWindow((uint)rid);
+   int mv=(int)Call(av,"MuteVideo",0),ma=(int)Call(av,"MuteAudio",0);
+   Log("attach resource="+rid+" session="+s+" preview="+pv+" window="+r+" video="+mv+" audio="+ma);
+  });
  }
-
- public void Hide()
+ public void Detach()
  {
-  if(video==null||!Shown&&!Previewing)return;
-  try{int r=Call(video,"SetDefaultSize",new object[0]);Log("default size r="+r);}catch(Exception x){Log("hide "+Err(x));}
-  if(Previewing)try{int r=Call(src,"StopPreviewSource",new object[0]);Log("stop preview r="+r);}catch(Exception x){Log("stop "+Err(x));}
-  Shown=Previewing=false;
+  if(!attached)return;attached=false;
+  Hint("wm.video.ignore.regular.aspect.ratio","0");Hint("wm.tvs.win.use.tvs","0");
+  Run("detach",()=>{int r=SetXWindow(0);int p=Preview(-1);int s=av!=null?(int)Call(av,"EndExclusiveAVSession"):-1;Log("detach window="+r+" preview="+p+" session="+s);});
  }
 }

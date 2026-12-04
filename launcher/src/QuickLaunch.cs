@@ -2197,7 +2197,8 @@ public sealed class QuickLaunch : NUIApplication {
     try{string cached=System.IO.Path.Combine(SharedDir("plex"),"hubs.json");if(File.Exists(cached))items=JsonSerializer.Deserialize<List<Dictionary<string,string>>>(File.ReadAllText(cached));}catch{}
    }
   }
-  return JsonSerializer.Serialize(new{Now=now,Items=items});
+  string atv="";try{string js=HaGet("/api/states/media_player.appletv_appletv");if(js!=null)using(var d=JsonDocument.Parse(js))atv=Str(d.RootElement,"state");}catch{}
+  return JsonSerializer.Serialize(new{Now=now,Items=items,Atv=atv});
  }
  // Home opens the Plex app first; the client needs a few seconds before it accepts a play command.
  static void PlayOnPlex(string request){
