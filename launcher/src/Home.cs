@@ -2974,10 +2974,11 @@ public sealed class QuietHome : NUIApplication
  // Rules live in Home's prefs and are sent to the helper, which grabs the keys and owns the stop files. ----
  bool configOpen,configSlideIn,configClosing;int configRow;View configSheet,configDim,configFocus;Tizen.NUI.Timer remapSendTimer;
  readonly Dictionary<string,string> remapRules=new Dictionary<string,string>();
- readonly Dictionary<string,int> privacyState=new Dictionary<string,int>();bool privacyKnown,privacyWritable=true;string configNote="";
+ readonly Dictionary<string,int> privacyState=new Dictionary<string,int>();bool privacyKnown,privacyWritable=true;string configNote="",lastPrivacyGroup="";
  readonly List<TextLabel> configValues=new List<TextLabel>(),configStatus=new List<TextLabel>();readonly List<View> configTracks=new List<View>(),configKnobs=new List<View>();readonly List<int> configRowY=new List<int>();
  static readonly string[][] remapKeys={new[]{"XF86Netflix","Bouton Netflix"},new[]{"XF86Amazon","Bouton Prime Video"},new[]{"XF86Disney","Bouton Disney+"},new[]{"XF86KeyTVPlus","Bouton Samsung TV Plus"},new[]{"XF86KeyYouTube","Bouton YouTube"},new[]{"XF86KeyAIMenu","Bouton IA"}};
  static readonly string[][] privacyRows={
+  new[]{"collect","Couper toute la collecte Samsung","Pub, analyse, vocal, statistiques, reconnaissance de contenu et analyse d’écran, d’un coup"},
   new[]{"ads","Bloquer la publicité ciblée","Allumé : les services PISA et AdAgent ne démarrent plus"},
   new[]{"analysis","Bloquer l’analyse du visionnage","Allumé : Samsung ne compte plus ce que vous regardez"},
   new[]{"adid","Refuser le suivi publicitaire","Allumé : l’identifiant pub de la TV n’est plus utilisé pour vous cibler"},
@@ -3027,7 +3028,7 @@ public sealed class QuietHome : NUIApplication
    string act;remapRules.TryGetValue(remapKeys[i][0],out act);
    var v=Label(RemapName(act),pw-40-520,y+12,480,34,23,string.IsNullOrEmpty(act)?muted:ink,"Medium");v.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(v);configValues.Add(v);
    configTracks.Add(null);configKnobs.Add(null);configStatus.Add(null);
-   y+=62;
+   y+=56;
   }
   y+=14;
   sheet.Add(Label("VIE PRIVÉE",56,y,800,26,17,muted,"Semibold"));y+=36;
@@ -3039,7 +3040,7 @@ public sealed class QuietHome : NUIApplication
    var knob=new View{Size2D=new Size2D(34,34),BackgroundColor=white,CornerRadius=new Vector4(17,17,17,17),PositionY=4};track.Add(knob);
    var st=Label("",pw-40-112-190,y+24,174,34,21,muted,"Semibold");st.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(st);
    configTracks.Add(track);configKnobs.Add(knob);configValues.Add(null);configStatus.Add(st);
-   y+=78;
+   y+=74;
   }
   var hint=Label("↑/↓ choisir · OK ouvrir la liste ou basculer · ←/→ défiler · Retour fermer",0,ph-56,pw,30,19,muted,"Medium");hint.HorizontalAlignment=HorizontalAlignment.Center;sheet.Add(hint);
   for(int i=0;i<privacyRows.Length;i++)PaintSwitch(i,false);
@@ -3058,13 +3059,14 @@ public sealed class QuietHome : NUIApplication
   var colour=!known?Sf(.80f,.81f,.84f,.6f):on?accent:v==2?new Color(.95f,.62f,.20f,1):Sf(.80f,.81f,.84f,1);
   float x=on||v==2?38:4;
   configTracks[r].BackgroundColor=colour;
-  var st=configStatus[r];if(st!=null){string t=!known?"…":on?"Bloqué":v==2?"Partiel":"Autorisé";if(st.Text!=t){st.Text=t;st.TextColor=on?accent:muted;if(animate){st.Opacity=0;var f=new Animation(220);f.AnimateTo(st,"Opacity",1f,easeOut);f.Play();}}}
+  int up;bool collect=privacyRows[i][0]=="collect";privacyState.TryGetValue("collectup",out up);
+  var st=configStatus[r];if(st!=null){string t=!known?"…":collect?(on?"Tout coupé":up+" revenu"+(up>1?"s":"")):on?"Bloqué":v==2?"Partiel":"Autorisé";if(st.Text!=t){st.Text=t;st.TextColor=on?accent:muted;if(animate){st.Opacity=0;var f=new Animation(220);f.AnimateTo(st,"Opacity",1f,easeOut);f.Play();}}}
   if(animate){var a=new Animation(220);a.AnimateTo(configKnobs[r],"PositionX",x,easeInOut);a.Play();}else configKnobs[r].PositionX=x;
  }
  void MoveConfigFocus(bool animate)
  {
   if(configFocus==null||configRow>=configRowY.Count)return;
-  bool sw=configRow>=remapKeys.Length;float y=configRowY[configRow]-(sw?2:0),h=sw?76:58;
+  bool sw=configRow>=remapKeys.Length;float y=configRowY[configRow]-(sw?2:0),h=sw?74:56;
   if(animate){var a=new Animation(160);a.AnimateTo(configFocus,"PositionY",y,easeOut);a.AnimateTo(configFocus,"SizeHeight",h,easeOut);a.Play();}
   else{configFocus.Position2D=new Position2D(40,(int)y);configFocus.SizeHeight=h;}
   configFocus.PositionX=40;
@@ -3089,8 +3091,8 @@ public sealed class QuietHome : NUIApplication
   if(k!="Return"&&k!="KP_Enter"&&k!="Left"&&k!="Right")return;
   int p=configRow-remapKeys.Length;string g=privacyRows[p][0];int now=PrivacyValue(p);
   bool want=k=="Left"?false:k=="Right"?true:now!=1;
-  if(g!="adid"&&!privacyWritable){configNote="Une session root doit d’abord autoriser ces interrupteurs.";BuildPage();return;}
-  privacyState[g]=want?1:0;PaintSwitch(p,true);SendConfig(g+"="+(want?"1":"0"),false);WriteState("privacy:"+g+"="+(want?1:0));
+  if(g!="adid"&&g!="collect"&&!privacyWritable){configNote="Une session root doit d’abord autoriser ces interrupteurs.";BuildPage();return;}
+  lastPrivacyGroup=g;privacyState[g]=want?1:0;PaintSwitch(p,true);SendConfig(g+"="+(want?"1":"0"),false);WriteState("privacy:"+g+"="+(want?1:0));
  }
  void QueueRemapSend()
  {
@@ -3114,7 +3116,11 @@ public sealed class QuietHome : NUIApplication
   if(!string.IsNullOrEmpty(apps)){var list=apps.Split('\n').Where(a=>a.Trim()!="").ToList();if(!list.SequenceEqual(atvApps)){atvApps.Clear();atvApps.AddRange(list);if(pickerOpen&&!pickerClosing){string sel=pickerSel>=0&&pickerSel<pickerItems.Count?pickerItems[pickerSel][0]:"";pickerItems=PickerItems(remapKeys[configRow][0]);int i=pickerItems.FindIndex(it=>it[2]!="h"&&it[0]==sel);if(i>=0)pickerSel=i;BuildPage();}}}
   foreach(var part in (state??"").Split(';')){var kv=part.Split('=');int v;if(kv.Length!=2||!int.TryParse(kv[1],out v))continue;if(kv[0]=="writable")privacyWritable=v==1;else privacyState[kv[0]]=v;}
   privacyKnown=true;
-  if(result=="denied")configNote="Accès refusé : une session root doit d’abord autoriser ces interrupteurs.";
+  int cv,cup;bool cKnown=privacyState.TryGetValue("collect",out cv);privacyState.TryGetValue("collectup",out cup);
+  if(lastPrivacyGroup=="collect"&&result!=null){lastPrivacyGroup="";
+   configNote=result=="ok"?(cv==1?"Tout est coupé · après un redémarrage complet, reviens ici et rallume cette ligne.":"Collecte rétablie."):result=="denied"?"Le système refuse l’arrêt depuis la TV : il faut le relancer depuis le Mac.":"Une partie n’a pas pu être coupée ("+cup+" encore active"+(cup>1?"s":"")+").";}
+  else if(cKnown&&cv!=1&&cup>0)configNote="⚠ "+cup+" service"+(cup>1?"s":"")+" de collecte Samsung "+(cup>1?"sont revenus":"est revenu")+" · OK sur « Couper toute la collecte » pour tout arrêter.";
+  else if(result=="denied")configNote="Accès refusé : une session root doit d’abord autoriser ces interrupteurs.";
   else if(result=="fail")configNote="Le réglage n’a pas pu être appliqué.";
   else if(result=="ok")configNote="Enregistré · les services concernés s’arrêtent au prochain démarrage.";
   else if(!privacyWritable)configNote="Vie privée : une session root doit d’abord autoriser ces interrupteurs.";

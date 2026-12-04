@@ -1007,8 +1007,70 @@ public sealed class QuickLaunch : NUIApplication {
   {"analysis",new[]{"canalysis-daemon"}},
   {"voice",new[]{"com.samsung.tv.bixby-prov","com.samsung.tv.context-aware-agent","com.samsung.tv.context-aware-service","com.samsung.tv.farfieldvoice","com.samsung.tv.ondevice-voice","com.samsung.tv.voiceid-service","com.samsung.tv.wakeupless","org.tizen.voice-app","org.tizen.voice-client","com.samsung.tv.AICompanionAgent","com.samsung.tv.ai-interpreter-service"}},
  };
+ // Samsung collection services without a stop file come back after a full reboot. systemd's D-Bus API lets an
+ // app read their state and, when systemd accepts the caller, stop and runtime-mask them again.
+ static readonly string[] collectUnits={"org.tizen.tv.sp-kpi.service","issue_report_agent.service","adagent-service.service","pisa-service.service","contents-ui-detector-service.service","contents-recognition-service.service","screen-analysis-service-manager.service","com.samsung.tv.context-aware-service.service","slive-provider-daemon.service","bms.service","com.samsung.tv.ai-interpreter-service.service","org.tizen.voice-app.service"};
+ [DllImport("libgio-2.0.so.0")] static extern IntPtr g_bus_get_sync(int busType,IntPtr cancellable,out IntPtr error);
+ [DllImport("libgio-2.0.so.0")] static extern IntPtr g_dbus_connection_call_sync(IntPtr conn,string name,string path,string iface,string method,IntPtr parameters,IntPtr replyType,int flags,int timeout,IntPtr cancellable,out IntPtr error);
+ [DllImport("libglib-2.0.so.0")] static extern IntPtr g_variant_new_string(string s);
+ [DllImport("libglib-2.0.so.0")] static extern IntPtr g_variant_new_boolean(int b);
+ [DllImport("libglib-2.0.so.0")] static extern IntPtr g_variant_new_strv(string[] strv,IntPtr length);
+ [DllImport("libglib-2.0.so.0")] static extern IntPtr g_variant_new_tuple(IntPtr[] children,UIntPtr n);
+ [DllImport("libglib-2.0.so.0")] static extern IntPtr g_variant_get_child_value(IntPtr v,UIntPtr i);
+ [DllImport("libglib-2.0.so.0")] static extern IntPtr g_variant_get_variant(IntPtr v);
+ [DllImport("libglib-2.0.so.0")] static extern IntPtr g_variant_get_string(IntPtr v,IntPtr length);
+ [DllImport("libglib-2.0.so.0")] static extern void g_variant_unref(IntPtr v);
+ [DllImport("libglib-2.0.so.0")] static extern void g_error_free(IntPtr e);
+ static IntPtr systemBus;static string busError="";
+ static IntPtr SystemdCall(string path,string iface,string method,IntPtr args){
+  IntPtr err;
+  if(systemBus==IntPtr.Zero){systemBus=g_bus_get_sync(1,IntPtr.Zero,out err);if(err!=IntPtr.Zero){busError=ErrText(err);return IntPtr.Zero;}}
+  var r=g_dbus_connection_call_sync(systemBus,"org.freedesktop.systemd1",path,iface,method,args,IntPtr.Zero,0,5000,IntPtr.Zero,out err);
+  if(err!=IntPtr.Zero){busError=ErrText(err);return IntPtr.Zero;}
+  return r;
+ }
+ static string ErrText(IntPtr err){string m=Marshal.PtrToStringAnsi(Marshal.ReadIntPtr(err,8))??"?";g_error_free(err);return m;}
+ static IntPtr VTuple(params IntPtr[] items){return g_variant_new_tuple(items,(UIntPtr)items.Length);}
+ static string FirstString(IntPtr reply,bool boxed){
+  if(reply==IntPtr.Zero)return null;
+  var c=g_variant_get_child_value(reply,UIntPtr.Zero);var v=boxed?g_variant_get_variant(c):c;
+  string s=Marshal.PtrToStringAnsi(g_variant_get_string(v,IntPtr.Zero));
+  if(boxed)g_variant_unref(v);g_variant_unref(c);g_variant_unref(reply);return s;
+ }
+ static string UnitState(string unit){
+  string path=FirstString(SystemdCall("/org/freedesktop/systemd1","org.freedesktop.systemd1.Manager","LoadUnit",VTuple(g_variant_new_string(unit))),false);
+  if(path==null)return "?";
+  string active=FirstString(SystemdCall(path,"org.freedesktop.DBus.Properties","Get",VTuple(g_variant_new_string("org.freedesktop.systemd1.Unit"),g_variant_new_string("ActiveState"))),true);
+  if(active==null)return "?";
+  string sub=FirstString(SystemdCall(path,"org.freedesktop.DBus.Properties","Get",VTuple(g_variant_new_string("org.freedesktop.systemd1.Unit"),g_variant_new_string("SubState"))),true)??"";
+  return active+"/"+sub;
+ }
+ // A oneshot unit that already ran stays "active/exited" with no process left: not running.
+ static bool UnitRunning(string st){var a=st.Split('/')[0];return (a=="active"||a=="activating"||a=="reloading")&&!st.EndsWith("/exited");}
+ // collect=1 when nothing runs, 2 when some came back, 0 when all run; collectup = how many are running.
+ static string CollectState(){
+  int up=0,known=0;foreach(var u in collectUnits){var st=UnitState(u);if(st=="?")continue;known++;if(UnitRunning(st))up++;}
+  if(known==0){Tlog("collect state unknown: "+busError);return "collect=-1";}
+  return "collect="+(up==0?1:up==known?0:2)+";collectup="+up;
+ }
+ static string CutCollect(bool cut){
+  string[] units=collectUnits;
+  IntPtr r;
+  if(cut)r=SystemdCall("/org/freedesktop/systemd1","org.freedesktop.systemd1.Manager","MaskUnitFiles",VTuple(g_variant_new_strv(units,(IntPtr)units.Length),g_variant_new_boolean(1),g_variant_new_boolean(1)));
+  else r=SystemdCall("/org/freedesktop/systemd1","org.freedesktop.systemd1.Manager","UnmaskUnitFiles",VTuple(g_variant_new_strv(units,(IntPtr)units.Length),g_variant_new_boolean(1)));
+  bool denied=r==IntPtr.Zero&&busError.Contains("ccess");if(r!=IntPtr.Zero)g_variant_unref(r);else Tlog("collect mask: "+busError);
+  int fails=0;
+  foreach(var u in units){
+   if(cut&&!UnitRunning(UnitState(u)))continue;
+   var j=SystemdCall("/org/freedesktop/systemd1","org.freedesktop.systemd1.Manager",cut?"StopUnit":"StartUnit",VTuple(g_variant_new_string(u),g_variant_new_string("replace")));
+   if(j!=IntPtr.Zero)g_variant_unref(j);else{fails++;if(busError.Contains("ccess"))denied=true;Tlog("collect "+(cut?"stop ":"start ")+u+": "+busError);}
+  }
+  Tlog("collect "+(cut?"cut":"restore")+" fails="+fails+" denied="+denied);
+  return denied?"denied":fails==0?"ok":"fail";
+ }
  static string PrivacyState(){
   var parts=new List<string>();
+  try{parts.Add(CollectState());}catch(Exception x){Tlog("collect "+x.GetType().Name+" "+x.Message);}
   foreach(var g in privacyGroups){int n=g.Value.Count(f=>File.Exists(System.IO.Path.Combine(stopDir,f)));parts.Add(g.Key+"="+(n==0?0:n==g.Value.Length?1:2));}
   int ad;parts.Add("adid="+(vconf_get_int(adIdKey,out ad)==0?(ad!=0?1:0):-1));
   bool writable=false;string probe=System.IO.Path.Combine(stopDir,".belair-probe");
@@ -1019,6 +1081,11 @@ public sealed class QuickLaunch : NUIApplication {
  static string SetPrivacy(string group,bool on){
   try{
    if(group=="adid")return vconf_set_int(adIdKey,on?1:0)==0?"ok":"fail";
+   if(group=="collect"){
+    if(!on)return CutCollect(false);
+    foreach(var g in privacyGroups.Keys.ToList())SetPrivacy(g,true);vconf_set_int(adIdKey,1);
+    return CutCollect(true);
+   }
    string[] files;if(!privacyGroups.TryGetValue(group,out files))return "fail";
    foreach(var f in files){string p=System.IO.Path.Combine(stopDir,f);if(on){if(!File.Exists(p))File.WriteAllText(p,"");}else if(File.Exists(p))File.Delete(p);}
    Tlog("privacy "+group+"="+(on?1:0));return "ok";
@@ -1038,6 +1105,7 @@ public sealed class QuickLaunch : NUIApplication {
   }finally{app_control_destroy(c);}
  }
  protected override void OnCreate(){base.OnCreate();self=this;Window.Default.Hide();try{sharedRoot=DirectoryInfo.SharedTrusted;}catch{}LoadRemap();ApplyRemap();
+  Task.Run(()=>{try{if(File.Exists("/tmp/belair-collect-cut")){File.Delete("/tmp/belair-collect-cut");Tlog("collect file cut "+SetPrivacy("collect",true));}Tlog("collect "+CollectState());}catch(Exception x){Tlog("collect "+x.GetType().Name+" "+x.Message);}});
   // Open the Home Assistant connection now: the first TLS handshake and JIT otherwise land on the first button press.
   Task.Run(()=>{try{var sw=Stopwatch.StartNew();HaStatesJson("");Tlog("warmup "+sw.ElapsedMilliseconds+"ms");}catch{}});}
  static readonly DateTime procStart=Process.GetCurrentProcess().StartTime;
