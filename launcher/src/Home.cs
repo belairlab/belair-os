@@ -132,7 +132,7 @@ public sealed class QuietHome : NUIApplication
  static readonly string[] rerHex={"#F7403A","#4D97CC","#F3D311","#5E9620","#B90845"};
  TextLabel newsTopTitle,marketHeadline,factBody;
  View weatherCard, weatherIcon, metroCard;
- int weatherSlotIndex=-1,metroSlotIndex=-1,marketSlotIndex=-1,factSlotIndex=-1,newsButtonSlotIndex=-1,newsCategorySlotStart=-1,newsArticleSlotStart=-1;
+ int liveSlotIndex=-1,weatherSlotIndex=-1,metroSlotIndex=-1,marketSlotIndex=-1,factSlotIndex=-1,newsButtonSlotIndex=-1,newsCategorySlotStart=-1,newsArticleSlotStart=-1;
  readonly List<ForecastDay> forecast=new List<ForecastDay>();
  readonly List<ForecastHour> forecastHours=new List<ForecastHour>();
  readonly List<MetroDeparture> metroDepartures=new List<MetroDeparture>();
@@ -678,7 +678,7 @@ public sealed class QuietHome : NUIApplication
   if(focusAnimation!=null){focusAnimation.Stop();focusAnimation.Dispose();focusAnimation=null;}
   ClearWeatherAnimations();ClearRainAnimations();hourCards.Clear();dayCards.Clear();
   live.RemoveCanvas();if(!LiveWanted())live.Detach();ParkArtwork();pageArtworkCold=0;
-  foreach(var v in scene){Window.Default.Remove(v);v.Dispose();}scene.Clear();slots.Clear();restBg.Clear();backlightHint=null;ihTop=null;homeSensorValue=null;weatherRain=null;metroFoot=null;weatherGlyphs.Clear();weatherCard=null;weatherIcon=null;weatherSlotIndex=-1;metroCard=null;metroSlotIndex=-1;marketSlotIndex=-1;factSlotIndex=-1;newsButtonSlotIndex=-1;newsCategorySlotStart=-1;newsArticleSlotStart=-1;newsTopTitle=null;marketHeadline=null;marketValue=null;marketChange=null;marketTime=null;marketSub=null;marketChartHost=null;cinemaState=null;felixState=null;cinemaCard=null;cinemaDot=null;factBody=null;metroStatus=null;metroNationTime=null;metroEtoileTime=null;weatherPlace=null;weatherTemperature=null;weatherCondition=null;weatherRange=null;heroTop=null;heroTitle=null;heroBackdrop=null;heroBackdropImage=null;heroButton=null;heroSub=null;heroTime=null;heroArt=null;heroBar=null;heroFill=null;heroArtPath="";worldParis=null;worldBa=null;
+  foreach(var v in scene){Window.Default.Remove(v);v.Dispose();}scene.Clear();slots.Clear();restBg.Clear();backlightHint=null;ihTop=null;homeSensorValue=null;weatherRain=null;metroFoot=null;weatherGlyphs.Clear();weatherCard=null;weatherIcon=null;liveSlotIndex=-1;weatherSlotIndex=-1;metroCard=null;metroSlotIndex=-1;marketSlotIndex=-1;factSlotIndex=-1;newsButtonSlotIndex=-1;newsCategorySlotStart=-1;newsArticleSlotStart=-1;newsTopTitle=null;marketHeadline=null;marketValue=null;marketChange=null;marketTime=null;marketSub=null;marketChartHost=null;cinemaState=null;felixState=null;cinemaCard=null;cinemaDot=null;factBody=null;metroStatus=null;metroNationTime=null;metroEtoileTime=null;weatherPlace=null;weatherTemperature=null;weatherCondition=null;weatherRange=null;heroTop=null;heroTitle=null;heroBackdrop=null;heroBackdropImage=null;heroButton=null;heroSub=null;heroTime=null;heroArt=null;heroBar=null;heroFill=null;heroArtPath="";worldParis=null;worldBa=null;
   if(page!=0)homeShelf=0;
   AddWallpaper();
   if(page==0&&homeShelf==0)BuildHeroBackdrop();
@@ -698,22 +698,25 @@ public sealed class QuietHome : NUIApplication
     // With the Apple TV live, its picture (and sound) plays in a frame on the left and the text moves to its right.
     bool liveOn=LiveWanted();int dx=liveOn?444:0;
     if(liveOn){
-     var frame=Add(new View{Position2D=new Position2D(96,316),Size2D=new Size2D(404,228)});
+     var frame=Add(new View{Position2D=new Position2D(96+202,316+114),Size2D=new Size2D(404,228),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,CornerRadius=new Vector4(22,22,22,22)});
      if(live.AddCanvas(frame,0,0,404,228,22)){
       Window.Default.SetTransparency(true);
       frame.Add(new View{Size2D=new Size2D(404,228),CornerRadius=new Vector4(22,22,22,22),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.35f),BackgroundColor=new Color(0,0,0,0)});
       var chip=new View{Position2D=new Position2D(14,14),Size2D=new Size2D(206,32),CornerRadius=new Vector4(16,16,16,16),BackgroundColor=new Color(0,0,0,.55f)};frame.Add(chip);
       chip.Add(new View{Position2D=new Position2D(14,12),Size2D=new Size2D(8,8),CornerRadius=new Vector4(4,4,4,4),BackgroundColor=new Color(1f,.27f,.23f,1)});
       chip.Add(Label("LECTURE SUR APPLE TV",30,0,172,32,14,white,"Semibold"));
+      // focus: a thick white ring just outside the frame (and a slight lift), so the selection reads from the sofa
+      var ring=new View{Position2D=new Position2D(-9,-9),Size2D=new Size2D(422,246),CornerRadius=new Vector4(31,31,31,31),BorderlineWidth=5,BorderlineColor=white,BackgroundColor=new Color(0,0,0,0),Opacity=0};frame.Add(ring);
+      liveSlotIndex=slots.Count;slots.Add(new Slot{Card=frame,FocusRing=ring,Name="Apple TV",Action="hdmi:13",Description="OK pour revenir à l’Apple TV",Row=-20,X=96,Y=316,W=404,H=228});
      }else{liveOn=false;dx=0;}
     }
     if(liveOn)live.Attach(13);else live.Detach();
     heroTop=Text("ENTRÉE ACTIVE",96+dx,312,1100,34,22,muted,"Semibold");
     heroTitle=Text("Apple TV",90+dx,344,1300-dx/2,140,104,ink,"Display");heroTitle.Ellipsis=false;
     heroSub=Text("",96+dx,486,1100,40,28,muted,"Medium");
-    heroBar=(View)Add(new View{Position2D=new Position2D(96+dx,548),Size2D=new Size2D(420,6),BackgroundColor=new Color(1,1,1,.25f),CornerRadius=new Vector4(3,3,3,3),Opacity=0});
+    heroBar=(View)Add(new View{Position2D=new Position2D(96+dx,548),Size2D=new Size2D(HeroBarW,6),BackgroundColor=new Color(1,1,1,.25f),CornerRadius=new Vector4(3,3,3,3),Opacity=0});
     heroFill=new View{Size2D=new Size2D(0,6),BackgroundColor=white,CornerRadius=new Vector4(3,3,3,3)};heroBar.Add(heroFill);
-    heroTime=Text("",536+dx,534,400,34,22,muted,"Medium");
+    heroTime=Text("",96+dx+HeroBarW+20,534,300,34,22,muted,"Medium");
     var hb=Panel(96+200,590+36,400,72,new Color(1,1,1,.80f),36);hb.PivotPoint=new Position(.5f,.5f,.5f);hb.PositionUsesPivotPoint=true;hb.BorderlineWidth=1.5f;hb.BorderlineColor=new Color(1,1,1,.95f);LiquidGlass(hb,26f);
     hb.Add(new ImageView{ResourceUrl=IconFile("play","#0B0F19"),Position2D=new Position2D(40,25),Size2D=new Size2D(22,22)});
     heroButton=Label("Passer sur l’Apple TV",72,0,300,72,24,new Color(.04f,.06f,.10f,1),"Semibold");hb.Add(heroButton);
@@ -727,6 +730,7 @@ public sealed class QuietHome : NUIApplication
     backlightHint=Label(LampStateText(backlightId),76,38,bw2-96,26,18,muted,"Medium");fb.Add(backlightHint);
     slots.Add(new Slot{Card=fb,Name="Rétroéclairage TV",Action="light:"+backlightId,Description="OK pour la luminosité, les scènes et les options du rétroéclairage",Row=0,X=520,Y=590,W=bw2,H=72});
     UpdateHero();
+    if(area==13&&liveSlotIndex<0){area=1;selected=Row(0).Count>0?Row(0)[0]:0;}
     Text("Regarder",96,786,600,40,26,ink,"Semibold");
    }else{
     // Infos mockup: the selected widget fills the top of the screen, the Infos shelf, then the Maison scenes shelf
@@ -2530,7 +2534,7 @@ public sealed class QuietHome : NUIApplication
    var s=slots[i];bool newsControl=s.Action.StartsWith("news_category:")||s.Action.StartsWith("news_item:")||s.Action.StartsWith("quote:");
    // PIN pad: focus is shown only on its starting key (1), so you know where you are but nobody can follow the code.
    bool f=ccOpen||configOpen?false:factDetailOpen?false:page==11&&!findUnlocked?selected==i&&slots[i].Action=="pin:1":page==3?area==3&&selected==i:newsMenuOpen?newsControl&&area!=9&&!quoteDetailOpen&&selected==i:area!=0&&area!=9&&selected==i;
-   float scale=f?(page==8||page==9||page==10||page==11?(s.H>120?1.06f:1.05f):page==2&&s.Row==2?1.04f:page==5&&s.Action.StartsWith("ha_lamp:")?1.08f:page==5||page==4?1.05f:s.Action=="news"?1.035f:newsControl?(s.Action.StartsWith("news_category:")?1.06f:s.Action=="news_item:0"&&s.W>1000?1.025f:1.035f):page==1&&s.Row>=0?1.055f:page==2&&s.Row>=0?1.035f:s.Row==0?1.05f:s.Row==1?(page==0?1.1f:1.03f):s.Row==-2?(page==0?1.07f:1.025f):s.Row==-1?1.18f:1):1;
+   float scale=f?(page==8||page==9||page==10||page==11?(s.H>120?1.06f:1.05f):page==2&&s.Row==2?1.04f:page==5&&s.Action.StartsWith("ha_lamp:")?1.08f:page==5||page==4?1.05f:s.Action=="news"?1.035f:newsControl?(s.Action.StartsWith("news_category:")?1.06f:s.Action=="news_item:0"&&s.W>1000?1.025f:1.035f):page==1&&s.Row>=0?1.055f:page==2&&s.Row>=0?1.035f:s.Row==-20?1.06f:s.Row==0?1.05f:s.Row==1?(page==0?1.1f:1.03f):s.Row==-2?(page==0?1.07f:1.025f):s.Row==-1?1.18f:1):1;
    // focus = lift (scale + soft shadow) and a thin light edge, never a thick coloured outline
    bool edgeAtRest=page==1&&s.Row>=0||s.Row==0&&page==0||s.Row==-1;
    s.Card.BorderlineWidth=f?2.5f:edgeAtRest?1:0;
@@ -2681,7 +2685,7 @@ public sealed class QuietHome : NUIApplication
    // Accueil, top to bottom: tab bar, Actualités, then the hero (or the Infos shelf)
    if(page==0&&area==0&&k=="Down"&&newsButtonSlotIndex>=0){area=3;selected=newsButtonSlotIndex;UpdateFocus();return;}
    if(page==0&&area==3&&selected==newsButtonSlotIndex&&k=="Up"){area=0;selected=page;UpdateFocus();return;}
-   if(page==0&&area==3&&selected==newsButtonSlotIndex&&k=="Down"){if(homeShelf==1&&Row(-2).Count>0){area=4;selected=Row(-2)[0];}else{area=1;selected=Row(0)[0];}UpdateFocus();return;}
+   if(page==0&&area==3&&selected==newsButtonSlotIndex&&k=="Down"){if(homeShelf==1&&Row(-2).Count>0){area=4;selected=Row(-2)[0];}else if(liveSlotIndex>=0){area=13;selected=liveSlotIndex;}else{area=1;selected=Row(0)[0];}UpdateFocus();return;}
    if(editing!=""){if(k=="Left"||k=="Right"){int d=k=="Left"?-1:1;if(editing=="volume")ChangeVolume(d);else if(editing=="brightness"||editing=="contrast")ChangeLevel(editing,d);else if(editing.StartsWith("covpos:"))ChangeCover(editing.Substring(7),d);}else if(k=="Return"||k=="KP_Enter"||k=="XF86Back"||k=="Back"||k=="Escape"){editing="";notice.Text="";UpdateFocus();}return;}
    if(page==5){
     if(k=="Return"||k=="KP_Enter"){if(area==0){area=1;selected=Row(0).Count>0?Row(0)[0]:0;UpdateFocus();}else Activate();return;}
@@ -2704,11 +2708,18 @@ public sealed class QuietHome : NUIApplication
    else if(k=="XF86Back"||k=="Back"||k=="Escape"||k=="XF86Exit")SelectSource(lastSource);
   }catch(Exception ex){ShowError(ex.Message);}
  }
- // Accueil rows: hero button (area 1, Row 0), "Regarder" dock (area 2, Row 1), "Infos" tiles (area 4, Row -2).
+ // Accueil rows: live frame (area 13, Row -20), hero button (area 1, Row 0), "Regarder" dock (area 2, Row 1), "Infos" tiles (area 4, Row -2).
  bool HandleHomeNavigation(string key)
  {
   if(page!=0||key!="Up"&&key!="Down"&&key!="Left"&&key!="Right")return false;
+  if(area==1&&key=="Up"&&liveSlotIndex>=0){area=13;selected=liveSlotIndex;UpdateFocus();return true;}
   if(area==1&&key=="Up"&&newsButtonSlotIndex>=0){area=3;selected=newsButtonSlotIndex;UpdateFocus();return true;}
+  // the live Apple TV frame (area 13) sits between Actualités and the hero buttons
+  if(area==13){
+   if(key=="Up"){if(newsButtonSlotIndex>=0){area=3;selected=newsButtonSlotIndex;}else area=0;UpdateFocus();}
+   else if(key=="Down"&&Row(0).Count>0){area=1;selected=Row(0)[0];UpdateFocus();}
+   return true;
+  }
   if(area==1&&(key=="Left"||key=="Right")){var r=Row(0);int n=r.IndexOf(selected)+(key=="Left"?-1:1);if(n>=0&&n<r.Count){selected=r[n];UpdateFocus();}return true;}
   if(area==2&&key=="Down"){int x=slots[selected].X;homeShelf=1;selected=0;area=4;BuildPage();selected=NearestInRow(-2,x);UpdateFocus(false);return true;}
   if(area==4&&key=="Up"){int x=slots[selected].X;homeShelf=0;selected=0;area=2;BuildPage();selected=NearestInRow(1,x);UpdateFocus(false);return true;}
@@ -4051,6 +4062,7 @@ public sealed class QuietHome : NUIApplication
  bool heroDemo;
  // Test entry only (show:herodemo): pretend a Plex title is playing so the full-screen backdrop can be checked.
  void ApplyHeroDemo(){heroDemo=false;var it=plexItems.FirstOrDefault(x=>x.Image!="");if(it==null)return;nowPlaying=new NowItem{Source="Apple TV",App="Plex",Title=it.Title,Sub=it.Sub,State="playing",Image=it.Image,Dur=5400,Pos=2100,Updated=""};BuildPage();}
+ const int HeroBarW=260;
  void UpdateHero()
  {
   if(heroTitle==null)return;var np=nowPlaying;
@@ -4066,7 +4078,7 @@ public sealed class QuietHome : NUIApplication
   heroTop.Text=(np.State=="playing"?"EN LECTURE":"EN PAUSE")+(np.App!=""?" · "+np.App.ToUpperInvariant():"");
   string title=Clip(np.Title,34);heroTitle.Text=title;heroTitle.PixelSize=title.Length>22?52:64;
   heroSub.Text=Clip(np.Sub,60);
-  if(np.Dur>60){double pos=NowPosition();heroBar.Opacity=1;heroBar.BackgroundColor=onImage?new Color(1,1,1,.28f):Sf(.84f,.86f,.9f,1);heroFill.BackgroundColor=onImage?white:accent;heroFill.Size2D=new Size2D((int)(420*Math.Max(0,Math.Min(1,pos/np.Dur))),6);int left=(int)Math.Round((np.Dur-pos)/60);heroTime.Text=left<=0?"Bientôt fini":left>=60?"Reste "+left/60+" h "+(left%60).ToString("00"):"Reste "+left+" min";}
+  if(np.Dur>60){double pos=NowPosition();heroBar.Opacity=1;heroBar.BackgroundColor=onImage?new Color(1,1,1,.28f):Sf(.84f,.86f,.9f,1);heroFill.BackgroundColor=onImage?white:accent;heroFill.Size2D=new Size2D((int)(HeroBarW*Math.Max(0,Math.Min(1,pos/np.Dur))),6);int left=(int)Math.Round((np.Dur-pos)/60);heroTime.Text=left<=0?"Bientôt fini":left>=60?"Reste "+left/60+" h "+(left%60).ToString("00"):"Reste "+left+" min";}
   else{heroBar.Opacity=0;heroTime.Text="";}
   if(heroButton!=null)heroButton.Text=np.Source=="Apple TV"?"Revenir à l’Apple TV":"Ouvrir l’Apple TV";
   SetHeroArt(art);
