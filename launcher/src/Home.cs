@@ -3117,8 +3117,14 @@ public sealed class QuietHome : NUIApplication
   foreach(var part in (state??"").Split(';')){var kv=part.Split('=');int v;if(kv.Length!=2||!int.TryParse(kv[1],out v))continue;if(kv[0]=="writable")privacyWritable=v==1;else privacyState[kv[0]]=v;}
   privacyKnown=true;
   int cv,cup;bool cKnown=privacyState.TryGetValue("collect",out cv);privacyState.TryGetValue("collectup",out cup);
-  if(lastPrivacyGroup=="collect"&&result!=null){lastPrivacyGroup="";
-   configNote=result=="ok"?(cv==1?"Tout est coupé · après un redémarrage complet, reviens ici et rallume cette ligne.":"Collecte rétablie."):result=="denied"?"Le système refuse l’arrêt depuis la TV : il faut le relancer depuis le Mac.":"Une partie n’a pas pu être coupée ("+cup+" encore active"+(cup>1?"s":"")+").";}
+  if(lastPrivacyGroup=="collect"&&result!=null){
+   if(result!="working")lastPrivacyGroup="";
+   configNote=result=="working"?"Coupure en cours via Home Assistant… (une vingtaine de secondes)"
+    :result=="ok"?(cv==1?"Tout est coupé · après un redémarrage complet de la TV, rallume cette ligne.":"Collecte rétablie.")
+    :result=="noha"?"Home Assistant ne répond pas : la coupure n’a pas pu être lancée."
+    :result=="reboot"?"Ces services reviendront d’eux-mêmes au prochain redémarrage complet de la TV."
+    :result=="denied"?"Le système refuse l’arrêt depuis la TV."
+    :"Une partie n’a pas pu être coupée ("+cup+" encore active"+(cup>1?"s":"")+").";}
   else if(cKnown&&cv!=1&&cup>0)configNote="⚠ "+cup+" service"+(cup>1?"s":"")+" de collecte Samsung "+(cup>1?"sont revenus":"est revenu")+" · OK sur « Couper toute la collecte » pour tout arrêter.";
   else if(result=="denied")configNote="Accès refusé : une session root doit d’abord autoriser ces interrupteurs.";
   else if(result=="fail")configNote="Le réglage n’a pas pu être appliqué.";

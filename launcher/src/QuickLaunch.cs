@@ -1082,9 +1082,18 @@ public sealed class QuickLaunch : NUIApplication {
   try{
    if(group=="adid")return vconf_set_int(adIdKey,on?1:0)==0?"ok":"fail";
    if(group=="collect"){
-    if(!on)return CutCollect(false);
+    if(!on){var back=CutCollect(false);return back=="denied"?"reboot":back;}
     foreach(var g in privacyGroups.Keys.ToList())SetPrivacy(g,true);vconf_set_int(adIdKey,1);
-    return CutCollect(true);
+    var r=CutCollect(true);if(r!="denied")return r;
+    // systemd only obeys root: Home Assistant holds the TV's debug link and runs the cut as root.
+    // Home Assistant answers only once the cut is over, after the HTTP timeout: watch the services instead.
+    var sw=Stopwatch.StartNew();var post=Task.Run(()=>HaPost("/api/services/shell_command/tv_cut_collect","{}"));
+    for(int i=0;i<14;i++){
+     System.Threading.Thread.Sleep(5000);
+     if(CollectState().StartsWith("collect=1"))return "ok";
+     if(post.IsCompleted&&!post.Result&&sw.ElapsedMilliseconds<14000)return "noha";
+    }
+    return "fail";
    }
    string[] files;if(!privacyGroups.TryGetValue(group,out files))return "fail";
    foreach(var f in files){string p=System.IO.Path.Combine(stopDir,f);if(on){if(!File.Exists(p))File.WriteAllText(p,"");}else if(File.Exists(p))File.Delete(p);}
@@ -1127,6 +1136,12 @@ public sealed class QuickLaunch : NUIApplication {
   string remapText;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_remap",out remapText)){SetRemap(remapText);string w0;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_watch",out w0)){if(idleTimer==null)Exit();return;}}
   string privacy,privacyReq;bool wantPrivacy=e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy",out privacy)&&!string.IsNullOrEmpty(privacy);
   if(wantPrivacy||e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy_request",out privacyReq)){
+   if(wantPrivacy&&privacy.StartsWith("collect=")){
+    bool cutOn=privacy=="collect=1";ReplyConfig(PrivacyState(),cutOn?"working":null);
+    haLast=DateTime.UtcNow;System.Threading.Interlocked.Increment(ref haBusy);KeepWarm();
+    Task.Run(()=>{try{var res=SetPrivacy("collect",cutOn);ReplyConfig(PrivacyState(),res);}catch(Exception x){Tlog("collect "+x.Message);}finally{haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}});
+    return;
+   }
    string outcome=null;if(wantPrivacy){var pv=privacy.Split('=');outcome=pv.Length==2?SetPrivacy(pv[0],pv[1]=="1"):"fail";}
    if(wantPrivacy){ReplyConfig(PrivacyState(),outcome);if(idleTimer==null)Exit();return;}
    haLast=DateTime.UtcNow;System.Threading.Interlocked.Increment(ref haBusy);
