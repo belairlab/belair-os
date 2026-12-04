@@ -553,7 +553,7 @@ public sealed class QuickLaunch : NUIApplication {
    panelUi.Enqueue(()=>{if(panelWin==null||panelTab!=tab)return;info.Text="";
     if(wsum==null||wsum.Temperature=="--°"){info.Text="Météo indisponible.";return;}
     panelBody.Add(PL("MÉTÉO · PARIS",42,112,600,28,18,pFaint));
-    panelBody.Add(PL(WeatherGlyph(wsum.Code),40,150,110,100,72,pWhite));
+    panelBody.Add(WxIcon(wsum.Code,40,146,104));
     panelBody.Add(PL(wsum.Temperature,160,146,200,110,96,pWhite));
     panelBody.Add(PL(wsum.Condition,380,160,panelW-420,40,28,pWhite));
     panelBody.Add(PL((wsum.High!=""?"Max "+wsum.High:"")+(wsum.Low!=""?" · Min "+wsum.Low:""),380,204,panelW-420,32,21,pSoft));
@@ -561,7 +561,7 @@ public sealed class QuickLaunch : NUIApplication {
     if(n>0){panelBody.Add(PL("PROCHAINES HEURES",42,y,600,28,18,pFaint));y+=36;
      for(int i=0;i<n;i++){var h=wsum.Hours[i];var c=new View{Position2D=new Position2D(40+i*(cw+10),y),Size2D=new Size2D(cw,130),CornerRadius=new Vector4(20,20,20,20),BackgroundColor=pTile};
       var a=PL(h.Time,0,10,cw,30,18,pSoft);a.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a);
-      var gl=PL(WeatherGlyph(h.Code),0,36,cw,30,22,pWhite);gl.HorizontalAlignment=HorizontalAlignment.Center;c.Add(gl);
+      c.Add(WxIcon(h.Code,(cw-36)/2,32,36));
       var b=PL(h.Temperature,0,62,cw,34,28,pWhite);b.HorizontalAlignment=HorizontalAlignment.Center;c.Add(b);
       var d=PL("💧 "+h.Precipitation,0,98,cw,26,15,pSoft);d.HorizontalAlignment=HorizontalAlignment.Center;c.Add(d);panelBody.Add(c);}
      y+=146;}
@@ -573,7 +573,7 @@ public sealed class QuickLaunch : NUIApplication {
      int sw=(panelW-80-(slots.Count-1)*10)/slots.Count;
      for(int i=0;i<slots.Count;i++){var hh=slots[i];var c=new View{Position2D=new Position2D(40+i*(sw+10),y),Size2D=new Size2D(sw,176),CornerRadius=new Vector4(20,20,20,20),BackgroundColor=pTile};
       var a1=PL(hh.Time.Substring(0,2)+" h",0,8,sw,28,18,pSoft);a1.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a1);
-      var a2=PL(WeatherGlyph(hh.Code),0,36,sw,32,24,pWhite);a2.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a2);
+      c.Add(WxIcon(hh.Code,(sw-40)/2,32,40));
       var a3=PL(hh.Temperature,0,68,sw,38,30,pWhite);a3.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a3);
       var a4=PL("ressenti "+hh.FeelsLike,0,104,sw,22,14,pSoft);a4.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a4);
       var a5=PL("💧 "+hh.Precipitation+"  💨 "+hh.Wind,0,128,sw,22,14,pSoft);a5.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a5);
@@ -583,12 +583,22 @@ public sealed class QuickLaunch : NUIApplication {
     var later=wsum.Days.Where(dd=>string.CompareOrdinal(dd.Date,tmr)>0).Take(3).ToList();int m=later.Count;
     if(m>0){panelBody.Add(PL("ENSUITE",42,y,600,28,18,pFaint));y+=36;
      for(int i=0;i<m;i++){var dd=later[i];var r=new View{Position2D=new Position2D(40,y),Size2D=new Size2D(panelW-80,56),CornerRadius=new Vector4(16,16,16,16),BackgroundColor=pTile};
-      r.Add(PL(WeatherGlyph(dd.Code),16,0,40,56,24,pWhite));r.Add(PL(FrenchDay(dd.Date),62,0,280,56,20,pWhite));r.Add(PL(dd.Condition,340,0,220,56,18,pSoft));
+      r.Add(WxIcon(dd.Code,14,8,40));r.Add(PL(FrenchDay(dd.Date),62,0,280,56,20,pWhite));r.Add(PL(dd.Condition,340,0,220,56,18,pSoft));
       var t=PL(dd.High+" / "+dd.Low,panelW-80-200,0,180,56,20,pWhite);t.HorizontalAlignment=HorizontalAlignment.End;r.Add(t);panelBody.Add(r);y+=64;}}});});
  }
- static string WeatherGlyph(int code){
-  if(code<0)return "";if(code==0)return "☀️";if(code<=2)return "🌤";if(code==3)return "☁️";if(code==45||code==48)return "🌫";
-  if(code>=51&&code<=57)return "🌦";if(code>=61&&code<=67||code>=80&&code<=82)return "🌧";if(code>=71&&code<=77||code==85||code==86)return "❄️";if(code>=95)return "⛈";return "☁️";
+ // Weather icon drawn with shapes, like BelAir OS Home (emoji clouds vanish on light tiles, fog renders as a picture).
+ static View WxIcon(int code,int x,int y,int size){
+  float f=size/78f;var icon=new View{Position2D=new Position2D(x,y),Size2D=new Size2D(size,size)};
+  void Sh(int sx,int sy,int w,int h,Color c,int r){int rr=Math.Max(1,(int)(r*f));icon.Add(new View{Position2D=new Position2D((int)(sx*f),(int)(sy*f)),Size2D=new Size2D(Math.Max(1,(int)(w*f)),Math.Max(1,(int)(h*f))),BackgroundColor=c,CornerRadius=new Vector4(rr,rr,rr,rr)});}
+  if(code<0)return icon;
+  var sun=new Color(.98f,.65f,.12f,1);bool fog=code==45||code==48;bool snow=code>=71&&code<=77||code==85||code==86;bool storm=code>=95;bool rain=code>=51&&code<=67||code>=80&&code<=82||storm;
+  if(code<=2){Sh(35,13,25,25,sun,13);Sh(44,1,7,10,sun,4);Sh(44,41,7,10,sun,4);Sh(23,22,10,7,sun,4);Sh(62,22,10,7,sun,4);Sh(28,8,8,7,sun,4);Sh(58,8,8,7,sun,4);Sh(28,37,8,7,sun,4);Sh(58,37,8,7,sun,4);}
+  if(code!=0){var cl=fog?new Color(.66f,.71f,.78f,1):new Color(.58f,.66f,.77f,1);Sh(17,28,26,23,cl,12);Sh(32,16,30,34,cl,15);Sh(50,29,20,20,cl,10);Sh(14,39,58,20,cl,10);}
+  if(rain){var d=new Color(.25f,.61f,.89f,1);Sh(24,60,5,12,d,3);Sh(39,63,5,12,d,3);Sh(54,60,5,12,d,3);}
+  if(snow){var fl=new Color(.35f,.68f,.9f,1);Sh(24,61,7,7,fl,4);Sh(41,64,7,7,fl,4);Sh(57,60,7,7,fl,4);}
+  if(fog){var hz=new Color(.50f,.58f,.68f,1);Sh(18,62,43,4,hz,2);Sh(27,70,36,4,hz,2);}
+  if(storm){Sh(45,44,9,12,sun,3);Sh(40,54,9,13,sun,3);}
+  return icon;
  }
  static string FrenchDay(string iso){
   DateTime d;if(!DateTime.TryParse(iso,CultureInfo.InvariantCulture,DateTimeStyles.None,out d))return iso;
