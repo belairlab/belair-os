@@ -265,6 +265,11 @@ public sealed class QuietHome : NUIApplication
     if(parts.Length>3&&int.TryParse(parts[3],out i)&&i<Math.Min(ArticleLimit(),NewsItems(newsCategoryIndex).Count)){
      newsArticleIndex=i;newsDetailPage=parts.Length>4&&int.TryParse(parts[4],out pg)?pg:0;newsDetailOpen=true;area=9;RequestArticle(SelectedNewsArticle());BuildPage();UpdateFocus(false);}}
   }
+  else if(requested!=null&&requested.StartsWith("show:live:")){ // test entry point: show:live:<size|preview>:x:y:w:h, show:live:off
+   var lp=requested.Split(':');
+   if(lp[2]=="off"){live.Hide();RemoveLiveHole();}
+   else if(lp.Length>6){int lx=int.Parse(lp[3]),ly=int.Parse(lp[4]),lw=int.Parse(lp[5]),lh=int.Parse(lp[6]);page=0;homeShelf=0;area=1;BuildPage();ShowLiveHole(lx,ly,lw,lh);live.Show(13,lx,ly,lw,lh,lp[2]);}
+  }
   else if(requested=="show:swu-test"){swuTest=!swuTest;UpdateGuard();BuildPage();}
   else if(requested=="show:brief"){page=0;area=1;selected=0;BuildPage();OpenBrief();}
   else if(requested!=null&&requested.StartsWith("show:quote:")){var qp=requested.Substring(11).Split(':');int qi,qr=0;if(int.TryParse(qp[0],out qi)){if(qp.Length>1)int.TryParse(qp[1],out qr);page=0;area=1;BuildPage();OpenNewsMenu(BourseTab);quoteIndex=qi;quoteRange=Math.Max(0,Math.Min(5,qr));area=11;quoteDetailOpen=true;BuildPage();}}
@@ -319,7 +324,7 @@ public sealed class QuietHome : NUIApplication
    string st,res;e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy_state",out st);if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_config_result",out res))res=null;string ap;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_atv_apps",out ap))ap=null;ReceiveConfig(st,res,ap);
   }else Home("home_request");
  }
- protected override void OnPause(){base.OnPause();isPaused=true;appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");var tt=new Tizen.NUI.Timer(4000);tt.Tick+=(o,e)=>{if(isPaused)TrimMemory();return false;};tt.Start();}
+ protected override void OnPause(){base.OnPause();isPaused=true;live.Hide();appearOpen=false;CloseAmbient();CloseBrief(false);pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;lightOpen=false;catalogOpen=false;editing="";clockTimer?.Stop();systemTimer?.Stop();haRefreshTimer?.Stop();findUnlocked=false;pinEntry="";SendWatch();WriteState("paused");var tt=new Tizen.NUI.Timer(4000);tt.Tick+=(o,e)=>{if(isPaused)TrimMemory();return false;};tt.Start();}
  void CloseOverlays(){appearOpen=false;newsMenuOpen=false;newsDetailOpen=false;quoteDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;lineDetailOpen=false;coverPopupOpen=false;lightOpen=false;catalogOpen=false;pictureOpen=false;cleanOpen=false;configOpen=false;configClosing=false;pickerOpen=false;pickerClosing=false;ccOpen=false;ccClosing=false;editing="";}
  void Home(string activity){clockTimer?.Start();RefreshSource();if(tabs!=null){bool unchanged=page==0&&area==1&&editing==""&&selected==SourceIndex()&&!newsMenuOpen&&!factDetailOpen&&!lightOpen&&!coverPopupOpen&&!pictureOpen&&!cleanOpen;page=0;area=1;CloseOverlays();selectedForecastHour=-1;selectedForecastDay=-1;selected=SourceIndex();if(!unchanged)BuildPage();RequestDue();MaybeBrief();WriteState(activity);}}
  void OpenSettings(string activity){clockTimer?.Start();page=2;area=1;selected=0;editing="";newsMenuOpen=false;newsDetailOpen=false;factDetailOpen=false;forecastDetailOpen=false;selectedForecastHour=-1;selectedForecastDay=-1;BuildPage();WriteState(activity);}
@@ -3380,6 +3385,17 @@ public sealed class QuietHome : NUIApplication
  // ---- Button picker: a list that slides over the sheet, to choose a button's action directly ----
  bool pickerOpen,pickerClosing;int pickerSel,pickerScroll;List<string[]> pickerItems=new List<string[]>();View pickerPanel,pickerList,pickerFocus;
  readonly List<string> atvApps=new List<string>();
+ readonly LiveTv live=new LiveTv();View liveHole;
+ // The hole: a view drawn without blending, so its nearly transparent pixels replace the page under it and the video
+ // plane shows through (the window gets an alpha channel the first time).
+ void ShowLiveHole(int x,int y,int w,int h)
+ {
+  RemoveLiveHole();Window.Default.SetTransparency(true);
+  liveHole=Add(new View{Position2D=new Position2D(x,y),Size2D=new Size2D(w,h),BackgroundColor=new Color(0,0,0,.004f)});
+  uint n=liveHole.RendererCount;if(n>0)liveHole.GetRendererAt(0).BlendMode=0;
+  LiveTv.Log("hole "+x+","+y+" "+w+"x"+h+" renderers="+n);
+ }
+ void RemoveLiveHole(){if(liveHole==null)return;scene.Remove(liveHole);liveHole.Unparent();liveHole.Dispose();liveHole=null;}
  const int pickerRowH=60,pickerVisible=12;
  static readonly Dictionary<string,string> remapMatch=new Dictionary<string,string>{{"XF86Netflix","netflix"},{"XF86Amazon","prime"},{"XF86Disney","disney"},{"XF86KeyYouTube","youtube"},{"XF86KeyTVPlus","tv plus"}};
  List<string[]> PickerItems(string key)

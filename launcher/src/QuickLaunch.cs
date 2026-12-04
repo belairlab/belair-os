@@ -1068,6 +1068,43 @@ public sealed class QuickLaunch : NUIApplication {
   Tlog("collect "+(cut?"cut":"restore")+" fails="+fails+" denied="+denied);
   return denied?"denied":fails==0?"ok":"fail";
  }
+ // ---- TV health in Home Assistant, and the collection cut kept after a reboot ----
+ // Every 5 minutes: free memory, swap, whether BelAir OS runs and whether Samsung collection services came back,
+ // posted as sensor.belair_tv* and binary_sensor.belair_tv_collecte. Unless the owner switched the collection back on
+ // (collect-allowed file), services that came back (full reboot, respawn) are cut again through Home Assistant, at
+ // most once an hour.
+ [DllImport("libcapi-appfw-app-manager.so.0")] static extern int app_manager_is_running(string appId,out byte running);
+ static System.Threading.Timer healthTimer;static DateTime lastAutoCut=DateTime.MinValue;static string lastAutoResult="",collectAllowFile="";
+ static void StartHealth(string dataDir){
+  collectAllowFile=System.IO.Path.Combine(dataDir,"collect-allowed");
+  healthTimer=new System.Threading.Timer(_=>HealthTick(),null,90000,300000);
+ }
+ static int Field(string state,string key){foreach(var kv in state.Split(';')){var p=kv.Split('=');int v;if(p.Length==2&&p[0]==key&&int.TryParse(p[1],out v))return v;}return -1;}
+ static void HealthTick(){
+  try{
+   long avail=-1,swapTotal=0,swapFree=0;
+   foreach(var l in File.ReadLines("/proc/meminfo")){var p=l.Split(new[]{' ',':'},StringSplitOptions.RemoveEmptyEntries);long v;if(p.Length<2||!long.TryParse(p[1],out v))continue;
+    if(p[0]=="MemAvailable")avail=v/1024;else if(p[0]=="SwapTotal")swapTotal=v/1024;else if(p[0]=="SwapFree")swapFree=v/1024;}
+   byte run;bool home=app_manager_is_running("com.samsung.tv.bixby-promotion",out run)==0&&run!=0;
+   string cs=CollectState();int up=Field(cs,"collectup");bool allowed=collectAllowFile!=""&&File.Exists(collectAllowFile);
+   if(up>0&&!allowed&&DateTime.UtcNow-lastAutoCut>TimeSpan.FromHours(1)){
+    lastAutoCut=DateTime.UtcNow;var r=CutCollect(true);
+    if(r=="denied"){HaPost("/api/services/shell_command/tv_cut_collect","{}");System.Threading.Thread.Sleep(5000);cs=CollectState();up=Field(cs,"collectup");r=up==0?"ok":"fail";}
+    lastAutoResult=DateTime.Now.ToString("dd/MM HH:mm")+" "+r;Tlog("auto cut "+r+" "+cs);
+   }
+   string status=up>0&&!allowed?"Collecte revenue":avail>=0&&avail<150?"Mémoire basse":!home?"BelAir OS arrêté":"OK";
+   var attrs=new Dictionary<string,object>{{"friendly_name","TV · BelAir OS"},{"icon","mdi:television"},{"belair_os",home},{"memoire_libre_mo",avail},
+    {"swap_utilise_mo",swapTotal-swapFree},{"collecte_services_actifs",up},{"collecte_autorisee",allowed},{"derniere_recoupe",lastAutoResult},
+    {"assistant_depuis",procStart.ToString("dd/MM HH:mm")}};
+   PostState("sensor.belair_tv",status,attrs);
+   PostState("sensor.belair_tv_memoire_libre",avail.ToString(),new Dictionary<string,object>{{"friendly_name","TV · mémoire libre"},{"unit_of_measurement","MB"},{"state_class","measurement"},{"icon","mdi:memory"}});
+   PostState("sensor.belair_tv_swap",(swapTotal-swapFree).ToString(),new Dictionary<string,object>{{"friendly_name","TV · swap utilisé"},{"unit_of_measurement","MB"},{"state_class","measurement"},{"icon","mdi:swap-horizontal"}});
+   PostState("binary_sensor.belair_tv_collecte",up>0?"on":"off",new Dictionary<string,object>{{"friendly_name","TV · collecte Samsung revenue"},{"device_class","problem"},{"services",up}});
+  }catch(Exception x){Tlog("health "+x.GetType().Name+" "+x.Message);}
+ }
+ static void PostState(string entity,string state,Dictionary<string,object> attrs){
+  HaPostJson("/api/states/"+entity,JsonSerializer.Serialize(new Dictionary<string,object>{{"state",state},{"attributes",attrs}}));
+ }
  static string PrivacyState(){
   var parts=new List<string>();
   try{parts.Add(CollectState());}catch(Exception x){Tlog("collect "+x.GetType().Name+" "+x.Message);}
@@ -1082,6 +1119,7 @@ public sealed class QuickLaunch : NUIApplication {
   try{
    if(group=="adid")return vconf_set_int(adIdKey,on?1:0)==0?"ok":"fail";
    if(group=="collect"){
+    try{if(collectAllowFile!=""){if(on)File.Delete(collectAllowFile);else File.WriteAllText(collectAllowFile,"");}}catch{}
     if(!on){var back=CutCollect(false);return back=="denied"?"reboot":back;}
     foreach(var g in privacyGroups.Keys.ToList())SetPrivacy(g,true);vconf_set_int(adIdKey,1);
     var r=CutCollect(true);if(r!="denied")return r;
@@ -1115,6 +1153,7 @@ public sealed class QuickLaunch : NUIApplication {
  }
  protected override void OnCreate(){base.OnCreate();self=this;Window.Default.Hide();try{sharedRoot=DirectoryInfo.SharedTrusted;}catch{}LoadRemap();ApplyRemap();
   Task.Run(()=>{try{if(File.Exists("/tmp/belair-collect-cut")){File.Delete("/tmp/belair-collect-cut");Tlog("collect file cut "+SetPrivacy("collect",true));}Tlog("collect "+CollectState());}catch(Exception x){Tlog("collect "+x.GetType().Name+" "+x.Message);}});
+  try{StartHealth(DirectoryInfo.Data);}catch(Exception x){Tlog("health start "+x.Message);}
   // Open the Home Assistant connection now: the first TLS handshake and JIT otherwise land on the first button press.
   Task.Run(()=>{try{var sw=Stopwatch.StartNew();HaStatesJson("");Tlog("warmup "+sw.ElapsedMilliseconds+"ms");}catch{}});}
  static readonly DateTime procStart=Process.GetCurrentProcess().StartTime;
