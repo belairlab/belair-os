@@ -1599,7 +1599,7 @@ public sealed class QuickLaunch : NUIApplication {
  }
  static WeatherSummary FetchWeatherOpenMeteo(){
   var result=new WeatherSummary();
-  const string url="https://api.open-meteo.com/v1/forecast?latitude=48.8566&longitude=2.3522&current=temperature_2m,weather_code&hourly=temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=Europe%2FParis&forecast_days=7";
+  const string url="https://api.open-meteo.com/v1/forecast?latitude=48.8566&longitude=2.3522&current=temperature_2m,weather_code,precipitation,cloud_cover&minutely_15=precipitation&forecast_minutely_15=4&hourly=temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=Europe%2FParis&forecast_days=7";
   string json=null;
   for(int attempt=0;attempt<3&&string.IsNullOrEmpty(json);attempt++){
    if(attempt>0)System.Threading.Thread.Sleep(1200);
@@ -1610,6 +1610,12 @@ public sealed class QuickLaunch : NUIApplication {
     using(var data=JsonDocument.Parse(json)){
      var root=data.RootElement;var current=root.GetProperty("current");var hourly=root.GetProperty("hourly");var daily=root.GetProperty("daily");
      double temperature=current.GetProperty("temperature_2m").GetDouble();result.Code=current.GetProperty("weather_code").GetInt32();
+     // Open-Meteo's "current" code is the hour's forecast: rain or snow announced while nothing falls now nor in the next
+     // hour reads wrong on the screen, so the sky's cover is shown instead.
+     bool wet=result.Code>=51&&result.Code<=67||result.Code>=71&&result.Code<=77||result.Code>=80&&result.Code<=86;
+     if(wet){double now=current.TryGetProperty("precipitation",out var pn)?pn.GetDouble():0,soon=0;
+      if(root.TryGetProperty("minutely_15",out var mq)&&mq.TryGetProperty("precipitation",out var mp))foreach(var v in mp.EnumerateArray())if(v.ValueKind==JsonValueKind.Number)soon+=v.GetDouble();
+      if(now<0.05&&soon<0.1){int cover=current.TryGetProperty("cloud_cover",out var cc)?cc.GetInt32():100;result.Code=cover>=85?3:cover>=40?2:1;}}
      DateTime localNow;if(!DateTime.TryParse(current.GetProperty("time").GetString(),CultureInfo.InvariantCulture,DateTimeStyles.None,out localNow))localNow=DateTime.Now;
      var hourTimes=hourly.GetProperty("time");var hourTemps=hourly.GetProperty("temperature_2m");var hourFeels=hourly.GetProperty("apparent_temperature");var hourRain=hourly.GetProperty("precipitation_probability");var hourWind=hourly.GetProperty("wind_speed_10m");var hourCodes=hourly.GetProperty("weather_code");
      string format="0";var culture=CultureInfo.InvariantCulture;
