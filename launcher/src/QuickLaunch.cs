@@ -183,7 +183,7 @@ public sealed class QuickLaunch : NUIApplication {
   if(Regex.IsMatch(icon??"",@"^[a-z_]+\.[a-z0-9_]+$")){string pic=BannerPicture(icon);icon=pic!=""?pic:"info";}
   pendingAlerts.Enqueue(new[]{title,body,icon,timeout});Tlog("alert "+title);
  }
- // Rain within the hour (Open-Meteo, 15-minute steps), once per shower.
+ // Rain within the hour (15-minute steps, see FetchRain), once per shower.
  static void CheckRain(){
   if((DateTime.UtcNow-lastRainCheck).TotalMinutes<15)return;
   lastRainCheck=DateTime.UtcNow;var rain=FetchRain();
@@ -198,16 +198,61 @@ public sealed class QuickLaunch : NUIApplication {
   if(webClient==null){var c=new HttpClient{Timeout=TimeSpan.FromSeconds(12)};c.DefaultRequestHeaders.Add("User-Agent","BelAirOS-TV/1.0");webClient=c;}
   try{return webClient.GetStringAsync(url).GetAwaiter().GetResult();}catch{return null;}
  }
+ // Rain by quarter of an hour, the first step being the current one. Météo-France's minute-by-minute nowcast (through
+ // Home Assistant) decides the coming hour when it is there; Open-Meteo gives the rest and is the fallback.
  static List<Tuple<string,double>> FetchRain(){
+  var om=FetchRainOpenMeteo();var mf=FetchRainMeteoFrance();
+  if(mf==null||mf.Count==0)return om?.Select(r=>Tuple.Create(r.Item1.ToString("HH:mm",CultureInfo.InvariantCulture),r.Item2)).ToList();
+  var slots=om;
+  if(slots==null){var q=DateTime.Now;q=new DateTime(q.Year,q.Month,q.Day,q.Hour,q.Minute/15*15,0);slots=Enumerable.Range(0,5).Select(i=>Tuple.Create(q.AddMinutes(15*i),0.0)).ToList();}
+  DateTime last=mf.Max(x=>x.Item1);
+  var list=new List<Tuple<string,double>>();
+  foreach(var sl in slots){
+   double v=sl.Item2;
+   if(sl.Item1<=last){var inSlot=mf.Where(x=>x.Item1>=sl.Item1&&x.Item1<sl.Item1.AddMinutes(15)).ToList();
+    if(inSlot.Count>0)v=inSlot.Max(x=>x.Item2);else if(sl.Item1.AddMinutes(15)>mf.Min(x=>x.Item1))v=mf.Where(x=>x.Item1<=sl.Item1).Select(x=>x.Item2).DefaultIfEmpty(v).Last();}
+   list.Add(Tuple.Create(sl.Item1.ToString("HH:mm",CultureInfo.InvariantCulture),v));
+  }
+  return list;
+ }
+ static List<Tuple<DateTime,double>> FetchRainOpenMeteo(){
   string json=WebGet("https://api.open-meteo.com/v1/forecast?latitude=48.8566&longitude=2.3522&minutely_15=precipitation&forecast_minutely_15=9&timezone=Europe%2FParis");
   if(json==null)return null;
   try{using(var doc=JsonDocument.Parse(json)){
    var m=doc.RootElement.GetProperty("minutely_15");var times=m.GetProperty("time");var mm=m.GetProperty("precipitation");
-   var list=new List<Tuple<string,double>>();
-   // the first step is the current quarter of an hour
-   for(int i=0;i<times.GetArrayLength();i++){string t=times[i].GetString()??"";list.Add(Tuple.Create(t.Length>=16?t.Substring(11,5):t,mm[i].ValueKind==JsonValueKind.Number?mm[i].GetDouble():0));}
-   return list;
+   var list=new List<Tuple<DateTime,double>>();
+   for(int i=0;i<times.GetArrayLength();i++){DateTime t;if(!DateTime.TryParse(times[i].GetString(),CultureInfo.InvariantCulture,DateTimeStyles.None,out t))continue;
+    list.Add(Tuple.Create(t,mm[i].ValueKind==JsonValueKind.Number?mm[i].GetDouble():0));}
+   return list.Count>0?list:null;
   }}catch{return null;}
+ }
+ // Météo-France's "next rain" sensor: a level in words for 0 to 55 minutes ahead, read as millimetres per quarter of an hour.
+ static string mfRainEntity;static DateTime mfRainLookup=DateTime.MinValue;
+ static List<Tuple<DateTime,double>> FetchRainMeteoFrance(){
+  try{
+   if(mfRainEntity==null){
+    if((DateTime.UtcNow-mfRainLookup).TotalMinutes<30)return null;mfRainLookup=DateTime.UtcNow;
+    string all=HaGet("/api/states");if(all==null)return null;
+    using(var doc=JsonDocument.Parse(all))foreach(var e in doc.RootElement.EnumerateArray()){string id=Str(e,"entity_id");
+     if(id.StartsWith("sensor.")&&e.TryGetProperty("attributes",out var at)&&at.TryGetProperty("1_hour_forecast",out _)){mfRainEntity=id;break;}}
+    Tlog("meteo-france rain "+(mfRainEntity??"none"));if(mfRainEntity==null)return null;
+   }
+   string json=HaGet("/api/states/"+mfRainEntity);if(json==null)return null;
+   using(var doc=JsonDocument.Parse(json)){
+    var a=doc.RootElement.GetProperty("attributes");DateTimeOffset reference;
+    if(!DateTimeOffset.TryParse(Str(a,"forecast_time_ref"),CultureInfo.InvariantCulture,DateTimeStyles.None,out reference))return null;
+    if((DateTimeOffset.UtcNow-reference).TotalMinutes>40)return null;
+    var list=new List<Tuple<DateTime,double>>();
+    foreach(var p in a.GetProperty("1_hour_forecast").EnumerateObject()){
+     var m=Regex.Match(p.Name,@"^(\d+) ?min");if(!m.Success||p.Value.ValueKind!=JsonValueKind.String)continue;
+     string t=(p.Value.GetString()??"").ToLowerInvariant();
+     double v=t.Contains("sec")?0:t.Contains("faible")?0.3:t.Contains("modér")?1.0:t.Contains("forte")?2.5:t.Contains("pluie")||t.Contains("neige")?0.5:-1;
+     if(v<0)continue;
+     list.Add(Tuple.Create(reference.AddMinutes(int.Parse(m.Groups[1].Value)).LocalDateTime,v));
+    }
+    return list.Count>=5?list:null;
+   }
+  }catch(Exception x){Tlog("meteo-france rain "+x.GetType().Name);return null;}
  }
  static string FetchRainJson(){
   var rain=FetchRain();if(rain==null)return null;
@@ -933,7 +978,7 @@ public sealed class QuickLaunch : NUIApplication {
  static Dictionary<string,string> ParseRemap(string text){
   var d=new Dictionary<string,string>();
   foreach(var line in (text??"").Split('\n')){int i=line.IndexOf('=');if(i<=0)continue;string k=line.Substring(0,i).Trim(),v=line.Substring(i+1).Trim();
-   if(Regex.IsMatch(k,@"^XF86[A-Za-z0-9]+$")&&Regex.IsMatch(v,@"^(none|home|panel|src:\d{1,3}|app:[A-Za-z0-9._-]+|atv:[^=;\n]{1,60})$"))d[k]=v;}
+   if(Regex.IsMatch(k,@"^XF86[A-Za-z0-9]+$")&&Regex.IsMatch(v,@"^(none|home|panel|backlight|src:\d{1,3}|app:[A-Za-z0-9._-]+|atv:[^=;\n]{1,60})$"))d[k]=v;}
   return d;
  }
  void LoadRemap(){try{string f=RemapFile();if(File.Exists(f)){remap.Clear();foreach(var kv in ParseRemap(File.ReadAllText(f)))remap[kv.Key]=kv.Value;}}catch(Exception x){Tlog("remap load "+x.GetType().Name);}}
@@ -975,6 +1020,7 @@ public sealed class QuickLaunch : NUIApplication {
    if(act=="none")return;
    if(act=="panel"){self?.TogglePanel(0);return;}
    if(act=="home"){LaunchApp("com.samsung.tv.bixby-promotion");return;}
+   if(act=="backlight"){ToggleBacklight();return;}
    if(act.StartsWith("app:")){LaunchApp(act.Substring(4));return;}
    if(act.StartsWith("src:")){int r=connect_source(int.Parse(act.Substring(4)));Tlog("remap source rc="+r);if(r>=0)LaunchApp("org.tizen.tv-viewer");return;}
    if(act.StartsWith("atv:")){
@@ -984,6 +1030,20 @@ public sealed class QuickLaunch : NUIApplication {
      bool ok=HaPost("/api/services/media_player/select_source","{\"entity_id\":\""+atvEntity+"\",\"source\":"+JsonSerializer.Serialize(name)+"}");Tlog("remap atv "+name+" "+ok);}catch(Exception x){Tlog("remap atv "+x.GetType().Name);}});
    }
   }catch(Exception x){Tlog("remap run "+x.GetType().Name);}
+ }
+ // The TV's light strip: the LAN light switches at once; turning it on also puts its screen sync (DreamView) back.
+ static DateTime lastBacklight;
+ static void ToggleBacklight(){
+  if((DateTime.UtcNow-lastBacklight).TotalSeconds<1.5)return;
+  lastBacklight=DateTime.UtcNow;
+  Task.Run(()=>{try{
+   string json=HaGet("/api/states/light.h6099"),state="";
+   if(json!=null)using(var doc=JsonDocument.Parse(json))state=Str(doc.RootElement,"state");
+   bool on=state!="on";
+   bool ok=HaPost("/api/services/light/"+(on?"turn_on":"turn_off"),"{\"entity_id\":\"light.h6099\"}");
+   if(on){System.Threading.Thread.Sleep(3000);HaPost("/api/services/switch/turn_on","{\"entity_id\":\"switch.tv_backlight_3_lite_dreamview\"}");}
+   Tlog("backlight "+(on?"on":"off")+" "+ok);
+  }catch(Exception x){Tlog("backlight "+x.GetType().Name);}});
  }
  static int LaunchApp(string id){
   IntPtr c;int r=app_control_create(out c);if(r!=0)return r;
@@ -1597,6 +1657,11 @@ public sealed class QuickLaunch : NUIApplication {
   var m=FetchWeatherMetNo();
   return m!=null&&m.Days.Count>0?m:w;
  }
+ static bool RainFree(JsonElement current,JsonElement root){
+  double now=current.TryGetProperty("precipitation",out var pn)?pn.GetDouble():0,soon=0;
+  if(root.TryGetProperty("minutely_15",out var mq)&&mq.TryGetProperty("precipitation",out var mp))foreach(var v in mp.EnumerateArray())if(v.ValueKind==JsonValueKind.Number)soon+=v.GetDouble();
+  return now<0.05&&soon<0.1;
+ }
  static WeatherSummary FetchWeatherOpenMeteo(){
   var result=new WeatherSummary();
   const string url="https://api.open-meteo.com/v1/forecast?latitude=48.8566&longitude=2.3522&current=temperature_2m,weather_code,precipitation,cloud_cover&minutely_15=precipitation&forecast_minutely_15=4&hourly=temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=Europe%2FParis&forecast_days=7";
@@ -1613,9 +1678,11 @@ public sealed class QuickLaunch : NUIApplication {
      // Open-Meteo's "current" code is the hour's forecast: rain or snow announced while nothing falls now nor in the next
      // hour reads wrong on the screen, so the sky's cover is shown instead.
      bool wet=result.Code>=51&&result.Code<=67||result.Code>=71&&result.Code<=77||result.Code>=80&&result.Code<=86;
-     if(wet){double now=current.TryGetProperty("precipitation",out var pn)?pn.GetDouble():0,soon=0;
-      if(root.TryGetProperty("minutely_15",out var mq)&&mq.TryGetProperty("precipitation",out var mp))foreach(var v in mp.EnumerateArray())if(v.ValueKind==JsonValueKind.Number)soon+=v.GetDouble();
-      if(now<0.05&&soon<0.1){int cover=current.TryGetProperty("cloud_cover",out var cc)?cc.GetInt32():100;result.Code=cover>=85?3:cover>=40?2:1;}}
+     // Météo-France's nowcast, when there, says whether it rains right now.
+     var mf=FetchRainMeteoFrance();double mfNow=-1;
+     if(mf!=null){var cur=mf.Where(x=>x.Item1>=DateTime.Now.AddMinutes(-5)&&x.Item1<=DateTime.Now.AddMinutes(10)).ToList();mfNow=cur.Count>0?cur.Max(x=>x.Item2):mf[0].Item2;}
+     if(wet&&mf!=null&&mfNow==0&&mf.All(x=>x.Item2==0)||wet&&mf==null&&RainFree(current,root)){int cover=current.TryGetProperty("cloud_cover",out var cc)?cc.GetInt32():100;result.Code=cover>=85?3:cover>=40?2:1;}
+     else if(!wet&&mfNow>0)result.Code=mfNow>=2?65:mfNow>=1?63:61;
      DateTime localNow;if(!DateTime.TryParse(current.GetProperty("time").GetString(),CultureInfo.InvariantCulture,DateTimeStyles.None,out localNow))localNow=DateTime.Now;
      var hourTimes=hourly.GetProperty("time");var hourTemps=hourly.GetProperty("temperature_2m");var hourFeels=hourly.GetProperty("apparent_temperature");var hourRain=hourly.GetProperty("precipitation_probability");var hourWind=hourly.GetProperty("wind_speed_10m");var hourCodes=hourly.GetProperty("weather_code");
      string format="0";var culture=CultureInfo.InvariantCulture;
@@ -2150,6 +2217,33 @@ public sealed class QuickLaunch : NUIApplication {
   string reply=WsRecv(ws,ct);
   return reply.Contains("\"success\":true")?reply:null;
  }
+ // YouTube on the Apple TV reports no artwork: the title is looked up once on YouTube and its thumbnail kept.
+ static readonly Dictionary<string,DateTime> ytMiss=new Dictionary<string,DateTime>();
+ static string YouTubeArt(string title,string artist){
+  if(title=="")return "";
+  string key=Hash("yt|"+title+"|"+artist),dir=SharedDir("now"),file=System.IO.Path.Combine(dir,key+".jpg");
+  if(File.Exists(file))return file;
+  lock(ytMiss){DateTime t;if(ytMiss.TryGetValue(key,out t)&&(DateTime.UtcNow-t).TotalMinutes<30)return "";ytMiss[key]=DateTime.UtcNow;if(ytMiss.Count>50)ytMiss.Clear();}
+  try{
+   var handler=new HttpClientHandler{AutomaticDecompression=System.Net.DecompressionMethods.GZip|System.Net.DecompressionMethods.Deflate};
+   using(var client=new HttpClient(handler)){
+    client.Timeout=TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("User-Agent","Mozilla/5.0 (SMART-TV; Linux; Tizen 10.0)");
+    client.DefaultRequestHeaders.Add("Cookie","SOCS=CAI");
+    string page=client.GetStringAsync("https://www.youtube.com/results?search_query="+Uri.EscapeDataString((title+" "+artist).Trim())).GetAwaiter().GetResult();
+    var m=Regex.Match(page,"\"videoId\":\"([A-Za-z0-9_-]{11})\"");if(!m.Success){Tlog("youtube art no match");return "";}
+    byte[] bytes=null;
+    foreach(var size in new[]{"maxresdefault","hqdefault"}){
+     try{bytes=client.GetByteArrayAsync("https://i.ytimg.com/vi/"+m.Groups[1].Value+"/"+size+".jpg").GetAwaiter().GetResult();}catch{bytes=null;}
+     if(bytes!=null&&bytes.Length>2048)break;
+    }
+    if(bytes==null||bytes.Length<=2048)return "";
+    File.WriteAllBytes(file+".part",bytes);File.Move(file+".part",file,true);
+    Tlog("youtube art "+m.Groups[1].Value+" "+bytes.Length);
+    return file;
+   }
+  }catch(Exception x){Tlog("youtube art "+x.GetType().Name);return "";}
+ }
  static object NowPlaying(){
   foreach(var entity in new[]{"media_player.appletv_appletv",plexClient}){
    string json=HaGet("/api/states/"+entity);if(json==null)continue;
@@ -2162,6 +2256,7 @@ public sealed class QuickLaunch : NUIApplication {
     else sub=Str(a,"media_artist");
     string picture=Str(a,"entity_picture"),image="";
     if(picture.StartsWith("/api/")){var cache=Regex.Match(picture,"[?&]cache=([^&]+)");image=HaImage(picture,"now",Hash(entity+(cache.Success?cache.Groups[1].Value:picture)));PruneDir(SharedDir("now"),new HashSet<string>{System.IO.Path.GetFileName(image)},6);}
+    else if(Str(a,"app_id")=="com.google.ios.youtube"){image=YouTubeArt(Str(a,"media_title"),Str(a,"media_artist"));if(image!="")PruneDir(SharedDir("now"),new HashSet<string>{System.IO.Path.GetFileName(image)},6);}
     return new{Source=entity.Contains("appletv")?"Apple TV":"Plex",App=Str(a,"app_name"),Title=title,Sub=sub,State=state,Pos=Num(a,"media_position"),Dur=Num(a,"media_duration"),Updated=Str(a,"media_position_updated_at"),Image=image};
    }}catch{}
   }

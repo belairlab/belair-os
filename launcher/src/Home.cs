@@ -3001,7 +3001,7 @@ public sealed class QuietHome : NUIApplication
  readonly Dictionary<string,string> remapRules=new Dictionary<string,string>();
  readonly Dictionary<string,int> privacyState=new Dictionary<string,int>();bool privacyKnown,privacyWritable=true;string configNote="",lastPrivacyGroup="";
  readonly List<TextLabel> configValues=new List<TextLabel>(),configStatus=new List<TextLabel>();readonly List<View> configTracks=new List<View>(),configKnobs=new List<View>();readonly List<int> configRowY=new List<int>();
- static readonly string[][] remapKeys={new[]{"XF86Netflix","Bouton Netflix"},new[]{"XF86Amazon","Bouton Prime Video"},new[]{"XF86Disney","Bouton Disney+"},new[]{"XF86KeyTVPlus","Bouton Samsung TV Plus"},new[]{"XF86KeyYouTube","Bouton YouTube"},new[]{"XF86KeyAIMenu","Bouton IA"}};
+ static readonly string[][] remapKeys={new[]{"XF86Netflix","Bouton Netflix"},new[]{"XF86Amazon","Bouton Prime Video"},new[]{"XF86Disney","Bouton Disney+"},new[]{"XF86KeyTVPlus","Bouton Samsung TV Plus"},new[]{"XF86KeyYouTube","Bouton YouTube"},new[]{"XF86KeyAIMenu","Bouton IA"},new[]{"XF86BTVoice","Bouton micro"}};
  static readonly string[][] privacyRows={
   new[]{"collect","Couper toute la collecte Samsung","Pub, analyse, vocal, statistiques, reconnaissance de contenu et analyse d’écran, d’un coup"},
   new[]{"ads","Bloquer la publicité ciblée","Allumé : les services PISA et AdAgent ne démarrent plus"},
@@ -3012,7 +3012,7 @@ public sealed class QuietHome : NUIApplication
  int ConfigRows(){return remapKeys.Length+privacyRows.Length;}
  List<string[]> RemapChoices()
  {
-  var l=new List<string[]>{new[]{"","Par défaut"},new[]{"none","Ne rien faire"},new[]{"home","Accueil BelAir OS"},new[]{"src:0","TV"},new[]{"src:13","HDMI 1 · Apple TV"},new[]{"src:14","HDMI 2"},new[]{"src:15","HDMI 3"},new[]{"src:16","HDMI 4"}};
+  var l=new List<string[]>{new[]{"","Par défaut"},new[]{"none","Ne rien faire"},new[]{"home","Accueil BelAir OS"},new[]{"backlight","Rétroéclairage TV"},new[]{"src:0","TV"},new[]{"src:13","HDMI 1 · Apple TV"},new[]{"src:14","HDMI 2"},new[]{"src:15","HDMI 3"},new[]{"src:16","HDMI 4"}};
   foreach(var a in library)if(!a.Utility)l.Add(new[]{"app:"+a.Id,a.Name});
   return l;
  }
@@ -3045,15 +3045,15 @@ public sealed class QuietHome : NUIApplication
   sheet.Add(Label("Configuration",56,40,800,56,44,ink,"Display"));
   sheet.Add(Label(configNote!=""?configNote:"Les choix s’appliquent tout de suite et restent après un redémarrage.",58,100,pw-116,32,20,configNote!=""?accent:muted,"Medium"));
   configFocus=new View{Size2D=new Size2D(pw-80,58),CornerRadius=new Vector4(20,20,20,20),BackgroundColor=Sf(.92f,.91f,.89f,1),BorderlineWidth=3,BorderlineColor=accent};sheet.Add(configFocus);
-  int y=150;
+  int y=140;
   sheet.Add(Label("RACCOURCIS DE LA TÉLÉCOMMANDE",56,y,800,26,17,muted,"Semibold"));y+=36;
   for(int i=0;i<remapKeys.Length;i++){
    configRowY.Add(y);
-   sheet.Add(Label(remapKeys[i][1],76,y+12,460,34,24,ink,"Semibold"));
+   sheet.Add(Label(remapKeys[i][1],76,y+9,460,34,24,ink,"Semibold"));
    string act;remapRules.TryGetValue(remapKeys[i][0],out act);
-   var v=Label(RemapName(act),pw-40-520,y+12,480,34,23,string.IsNullOrEmpty(act)?muted:ink,"Medium");v.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(v);configValues.Add(v);
+   var v=Label(RemapName(act),pw-40-520,y+9,480,34,23,string.IsNullOrEmpty(act)?muted:ink,"Medium");v.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(v);configValues.Add(v);
    configTracks.Add(null);configKnobs.Add(null);configStatus.Add(null);
-   y+=56;
+   y+=52;
   }
   y+=14;
   sheet.Add(Label("VIE PRIVÉE",56,y,800,26,17,muted,"Semibold"));y+=36;
@@ -3065,7 +3065,7 @@ public sealed class QuietHome : NUIApplication
    var knob=new View{Size2D=new Size2D(34,34),BackgroundColor=white,CornerRadius=new Vector4(17,17,17,17),PositionY=4};track.Add(knob);
    var st=Label("",pw-40-112-190,y+24,174,34,21,muted,"Semibold");st.HorizontalAlignment=HorizontalAlignment.End;sheet.Add(st);
    configTracks.Add(track);configKnobs.Add(knob);configValues.Add(null);configStatus.Add(st);
-   y+=74;
+   y+=70;
   }
   var hint=Label("↑/↓ choisir · OK ouvrir la liste ou basculer · ←/→ défiler · Retour fermer",0,ph-56,pw,30,19,muted,"Medium");hint.HorizontalAlignment=HorizontalAlignment.Center;sheet.Add(hint);
   for(int i=0;i<privacyRows.Length;i++)PaintSwitch(i,false);
@@ -3091,7 +3091,7 @@ public sealed class QuietHome : NUIApplication
  void MoveConfigFocus(bool animate)
  {
   if(configFocus==null||configRow>=configRowY.Count)return;
-  bool sw=configRow>=remapKeys.Length;float y=configRowY[configRow]-(sw?2:0),h=sw?74:56;
+  bool sw=configRow>=remapKeys.Length;float y=configRowY[configRow]-(sw?2:0),h=sw?70:52;
   if(animate){var a=new Animation(160);a.AnimateTo(configFocus,"PositionY",y,easeOut);a.AnimateTo(configFocus,"SizeHeight",h,easeOut);a.Play();}
   else{configFocus.Position2D=new Position2D(40,(int)y);configFocus.SizeHeight=h;}
   configFocus.PositionX=40;
