@@ -15,7 +15,7 @@ using Tizen.NUI.BaseComponents;
 sealed class LiveTv
 {
  public const string LogFile="/tmp/belair-live.txt";
- Assembly tvs,flux;object main,av,player;View canvas;bool attached;readonly System.Collections.Generic.Dictionary<string,uint> hints=new System.Collections.Generic.Dictionary<string,uint>();Task queue=Task.CompletedTask;
+ Assembly tvs,flux;object main,av,player;View canvas;bool attached,videoMuted;readonly System.Collections.Generic.Dictionary<string,uint> hints=new System.Collections.Generic.Dictionary<string,uint>();Task queue=Task.CompletedTask;
  public bool Attached=>attached;
  public static void Log(string s){try{var f=new FileInfo(LogFile);if(f.Exists&&f.Length>20000)f.Delete();File.AppendAllText(LogFile,DateTime.Now.ToString("HH:mm:ss ")+s+"\n");}catch{}}
  static string Err(Exception x){while(x is TargetInvocationException&&x.InnerException!=null)x=x.InnerException;return x.GetType().Name+": "+x.Message;}
@@ -85,7 +85,10 @@ sealed class LiveTv
  // The video: attached to this window while a frame is shown, given back to the TV viewer otherwise.
  public void Attach(int source)
  {
-  if(attached||!Load())return;attached=true;
+  if(!Load())return;
+  if(attached){var v=canvas;Run("reframe",()=>{try{v?.GetType().GetMethod("StartGeometryUpdate").Invoke(v,null);}catch(Exception e){Log("geometry "+Err(e));}
+   int mv=av!=null?(int)Call(av,"MuteVideo",0):-1;videoMuted=false;Log("reframe video="+mv);});return;}
+  attached=true;
   int rid;try{rid=(int)Call(flux.GetType("Tizen.TV.FLUX.TVWindow",true),"GetResourceID",Window.Default);}catch(Exception e){Log("resource "+Err(e));attached=false;return;}
   var view=canvas;
   Run("attach",()=>{
@@ -97,10 +100,23 @@ sealed class LiveTv
    Log("attach resource="+rid+" session="+s+" preview="+pv+" window="+r+" video="+mv+" audio="+ma);
   });
  }
+ // Before the TV viewer takes the picture back: the preview must be fully torn down first, or its late teardown
+ // leaves the full-screen picture black.
+ public void Release(int ms)
+ {
+  Detach();
+  try{queue.Wait(ms);}catch{}
+ }
+ // Off the Accueil with music playing: the picture goes, the sound and the session stay.
+ public void SoundOnly()
+ {
+  if(!attached||av==null)return;
+  Run("sound-only",()=>{int mv=(int)Call(av,"MuteVideo",1);videoMuted=true;Log("sound-only video="+mv);});
+ }
  public void Detach()
  {
   if(!attached)return;attached=false;
-  Hint("wm.video.ignore.regular.aspect.ratio","0");Hint("wm.tvs.win.use.tvs","0");
-  Run("detach",()=>{int r=SetXWindow(0);int p=Preview(-1);int s=av!=null?(int)Call(av,"EndExclusiveAVSession"):-1;Log("detach window="+r+" preview="+p+" session="+s);});
+  Hint("wm.video.ignore.regular.aspect.ratio","0");Hint("wm.tvs.win.use.tvs","0");Hint("wm.hwc.window","0");
+  Run("detach",()=>{if(videoMuted&&av!=null){Call(av,"MuteVideo",0);videoMuted=false;}int r=SetXWindow(0);int p=Preview(-1);int s=av!=null?(int)Call(av,"EndExclusiveAVSession"):-1;Log("detach window="+r+" preview="+p+" session="+s);});
  }
 }

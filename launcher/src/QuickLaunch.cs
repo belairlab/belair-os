@@ -47,7 +47,7 @@ public sealed class QuickLaunch : NUIApplication {
  // only those two keys are grabbed (topmost) while it is shown, every other key keeps going to the Apple TV.
  Window banner;readonly Queue<string[]> bannerQueue=new Queue<string[]>();bool bannerHeld;Tizen.NUI.Timer bannerTimer;
  // Return and Back from the TV remote; Mute also arrives from the Apple TV's remote (it drives the TV's sound).
- const int keyReturn=36,keyBack=166,keyMute=121;static volatile bool closeRequested,bannerVisible;static DateTime ignoreAtvUntil=DateTime.MinValue;
+ const int keyReturn=36,keyBack=166,keyMute=121;static volatile bool closeRequested,bannerVisible,panelShown;static DateTime ignoreAtvUntil=DateTime.MinValue;
  void ShowBanner(string title,string body,string colour="#669EFF"){
   ShowBanner(title,body,colour,"info");
  }
@@ -232,8 +232,8 @@ public sealed class QuickLaunch : NUIApplication {
   try{
    if(mfRainEntity==null){
     if((DateTime.UtcNow-mfRainLookup).TotalMinutes<30)return null;mfRainLookup=DateTime.UtcNow;
-    string all=HaGet("/api/states");if(all==null)return null;
-    using(var doc=JsonDocument.Parse(all))foreach(var e in doc.RootElement.EnumerateArray()){string id=Str(e,"entity_id");
+    var all=HaAllStates();if(all==null)return null;
+    using(var doc=all)foreach(var e in doc.RootElement.EnumerateArray()){string id=Str(e,"entity_id");
      if(id.StartsWith("sensor.")&&e.TryGetProperty("attributes",out var at)&&at.TryGetProperty("1_hour_forecast",out _)){mfRainEntity=id;break;}}
     Tlog("meteo-france rain "+(mfRainEntity??"none"));if(mfRainEntity==null)return null;
    }
@@ -464,7 +464,7 @@ public sealed class QuickLaunch : NUIApplication {
  void TogglePanel(int tab=0){if(panelWin!=null&&panelTab==tab)ClosePanel();else if(panelWin!=null){panelTab=tab;BuildPanelTab(true);}else OpenPanel(tab);}
  void OpenPanel(int tab=0){
   try{
-   panelWin=new Window("BelAirPanel",new Rectangle(1920-panelW-40,40,panelW,panelH),true);
+   panelShown=true;panelWin=new Window("BelAirPanel",new Rectangle(1920-panelW-40,40,panelW,panelH),true);
    panelWin.Type=WindowType.Notification;panelWin.SetNotificationLevel(NotificationLevel.High);panelWin.SetAcceptFocus(false);
    panelWin.BackgroundColor=new Color(0,0,0,0);
    LoadPanelTheme();
@@ -658,7 +658,7 @@ public sealed class QuickLaunch : NUIApplication {
   try{
    if(panelWin!=null){IntPtr hnd=NativeWindow(panelWin);if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)ecore_wl2_window_keygrab_unset(hnd,k,0,0);panelWin.Hide();panelWin.Dispose();}
   }catch{}
-  EndHold();panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
+  EndHold();panelShown=false;panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
   if(panelHeld){panelHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
   Tlog("panel closed");
   var t=new Tizen.NUI.Timer(1500);t.Tick+=(o,e)=>{if(panelWin==null)TrimMemory();return false;};t.Start();
@@ -1160,13 +1160,16 @@ public sealed class QuickLaunch : NUIApplication {
    string status=up>0&&!allowed?"Collecte revenue":avail>=0&&avail<150?"Mémoire basse":!home?"BelAir OS arrêté":"OK";
    var attrs=new Dictionary<string,object>{{"friendly_name","TV · BelAir OS"},{"icon","mdi:television"},{"belair_os",home},{"memoire_libre_mo",avail},
     {"swap_utilise_mo",swapTotal-swapFree},{"collecte_services_actifs",up},{"collecte_autorisee",allowed},{"derniere_recoupe",lastAutoResult},
-    {"assistant_depuis",procStart.ToString("dd/MM HH:mm")}};
+    {"assistant_depuis",procStart.ToString("dd/MM HH:mm")},{"assistant_memoire_mo",OwnRssMb()}};
+   // every 5 min, nothing of ours on screen: hand the garbage of the last fetches back to the system
+   if(!bannerVisible&&!panelShown)TrimMemory();
    PostState("sensor.belair_tv",status,attrs);
    PostState("sensor.belair_tv_memoire_libre",avail.ToString(),new Dictionary<string,object>{{"friendly_name","TV · mémoire libre"},{"unit_of_measurement","MB"},{"state_class","measurement"},{"icon","mdi:memory"}});
    PostState("sensor.belair_tv_swap",(swapTotal-swapFree).ToString(),new Dictionary<string,object>{{"friendly_name","TV · swap utilisé"},{"unit_of_measurement","MB"},{"state_class","measurement"},{"icon","mdi:swap-horizontal"}});
    PostState("binary_sensor.belair_tv_collecte",up>0?"on":"off",new Dictionary<string,object>{{"friendly_name","TV · collecte Samsung revenue"},{"device_class","problem"},{"services",up}});
   }catch(Exception x){Tlog("health "+x.GetType().Name+" "+x.Message);}
  }
+ static long OwnRssMb(){try{foreach(var l in File.ReadLines("/proc/self/status"))if(l.StartsWith("VmRSS:"))return long.Parse(l.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries)[1])/1024;}catch{}return -1;}
  static void PostState(string entity,string state,Dictionary<string,object> attrs){
   HaPostJson("/api/states/"+entity,JsonSerializer.Serialize(new Dictionary<string,object>{{"state",state},{"attributes",attrs}}));
  }
@@ -1406,9 +1409,11 @@ public sealed class QuickLaunch : NUIApplication {
  }
  static string HaGet(string path){
   LoadHaConfig();
-  foreach(var b in haUrls){try{{var cl=HaClient();var resp=cl.GetAsync(b+path).GetAwaiter().GetResult();if(resp.IsSuccessStatusCode)return resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();}}catch{}}
+  foreach(var b in haUrls){try{using(var resp=HaClient().GetAsync(b+path).GetAwaiter().GetResult()){if(resp.IsSuccessStatusCode)return resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();}}catch{}}
   return null;
  }
+ // Every entity at once (≈860, ≈400 KB): parsed straight from the UTF-8 bytes, without a 2× larger string copy.
+ static JsonDocument HaAllStates(){var bytes=HaGetBytes("/api/states");return bytes==null?null:JsonDocument.Parse(bytes);}
  // Govee lights exist twice in Home Assistant: the cloud entity (scenes, but 4–7 s per command)
  // and the LAN entity (~20 ms). Power, brightness and colours use the LAN one; only scenes go to the cloud.
  static readonly Dictionary<string,string> lanLight=new Dictionary<string,string>{{"light.salon_neon_rope_light","light.salon_neon"},{"light.bureau_lantern_floor_lamp","light.h1630_2"},{"light.uplighter_floor_lamp","light.h60b0"},{"light.tv_backlight_3_lite","light.h6099"}};
@@ -1439,7 +1444,8 @@ public sealed class QuickLaunch : NUIApplication {
   if(path=="select/select_option")return entity=="select.felix_mode_de_nettoyage"||musicSelect.IsMatch(entity);
   if(path=="switch/turn_on"||path=="switch/turn_off")return govSwitch.IsMatch(entity);
   if(path.StartsWith("vacuum/"))return entity=="vacuum.felix";
-  if(path=="media_player/play_media"||path=="media_player/turn_on"||path=="media_player/select_source")return entity=="media_player.appletv_appletv";
+  if(path=="media_player/select_source"&&entity=="media_player.salon_tv_2")return true;
+  if(path=="media_player/play_media"||path=="media_player/turn_on"||path=="media_player/select_source"||path=="media_player/media_play")return entity=="media_player.appletv_appletv";
   if(path=="remote/send_command")return entity=="remote.appletv_appletv";
   if(path=="light/turn_on"||path=="light/turn_off")return entity.StartsWith("light.");
   if(path=="button/press")return entity.StartsWith("button.")&&entity.EndsWith("_play_sound");
@@ -1560,10 +1566,10 @@ public sealed class QuickLaunch : NUIApplication {
   return false;
  }
  static string HaStatesJson(string sensors){
-  string json=HaGet("/api/states");if(json==null)return null;
+  var all=HaAllStates();if(all==null)return null;
   var patterns=string.IsNullOrEmpty(sensors)?new string[0]:sensors.Split(',');
   var ms=new MemoryStream();
-  try{using(var w=new Utf8JsonWriter(ms)){w.WriteStartArray();using(var doc=JsonDocument.Parse(json)){
+  try{using(var w=new Utf8JsonWriter(ms)){w.WriteStartArray();using(var doc=all){
    var lan=new Dictionary<string,(string st,int bri)>();
    foreach(var s in doc.RootElement.EnumerateArray()){string lid=Str(s,"entity_id");if(!lanLight.ContainsValue(lid))continue;string lst=Str(s,"state");if(lst!="on"&&lst!="off")continue;
     int lb=-1;if(s.TryGetProperty("attributes",out var lat)&&lat.TryGetProperty("brightness",out var lbv)&&lbv.ValueKind==JsonValueKind.Number)lb=lbv.GetInt32();lan[lid]=(lst,lb);}
@@ -2223,7 +2229,7 @@ public sealed class QuickLaunch : NUIApplication {
   if(title=="")return "";
   string key=Hash("yt|"+title+"|"+artist),dir=SharedDir("now"),file=System.IO.Path.Combine(dir,key+".jpg");
   if(File.Exists(file))return file;
-  lock(ytMiss){DateTime t;if(ytMiss.TryGetValue(key,out t)&&(DateTime.UtcNow-t).TotalMinutes<30)return "";ytMiss[key]=DateTime.UtcNow;if(ytMiss.Count>50)ytMiss.Clear();}
+  lock(ytMiss){DateTime t;if(ytMiss.TryGetValue(key,out t)&&(DateTime.UtcNow-t).TotalMinutes<5)return "";ytMiss[key]=DateTime.UtcNow;if(ytMiss.Count>50)ytMiss.Clear();}
   try{
    var handler=new HttpClientHandler{AutomaticDecompression=System.Net.DecompressionMethods.GZip|System.Net.DecompressionMethods.Deflate};
    using(var client=new HttpClient(handler)){
@@ -2231,7 +2237,14 @@ public sealed class QuickLaunch : NUIApplication {
     client.DefaultRequestHeaders.Add("User-Agent","Mozilla/5.0 (SMART-TV; Linux; Tizen 10.0)");
     client.DefaultRequestHeaders.Add("Cookie","SOCS=CAI");
     string page=client.GetStringAsync("https://www.youtube.com/results?search_query="+Uri.EscapeDataString((title+" "+artist).Trim())).GetAwaiter().GetResult();
-    var m=Regex.Match(page,"\"videoId\":\"([A-Za-z0-9_-]{11})\"");if(!m.Success){Tlog("youtube art no match");return "";}
+    // The video whose title is the one playing, else the first result.
+    Match m=null;string want=title.Trim().ToLowerInvariant();
+    foreach(Match r in Regex.Matches(page,"\"videoRenderer\":\\{\"videoId\":\"([A-Za-z0-9_-]{11})\".{0,2000}?\"title\":\\{\"runs\":\\[\\{\"text\":\"((?:[^\"\\\\]|\\\\.)*)\"")){
+     string t;try{t=JsonSerializer.Deserialize<string>("\""+r.Groups[2].Value+"\"")??"";}catch{t=r.Groups[2].Value;}
+     if(t.Trim().ToLowerInvariant()==want){m=r;break;}
+    }
+    if(m==null)m=Regex.Match(page,"\"videoId\":\"([A-Za-z0-9_-]{11})\"");
+    if(!m.Success){Tlog("youtube art no match");return "";}
     byte[] bytes=null;
     foreach(var size in new[]{"maxresdefault","hqdefault"}){
      try{bytes=client.GetByteArrayAsync("https://i.ytimg.com/vi/"+m.Groups[1].Value+"/"+size+".jpg").GetAwaiter().GetResult();}catch{bytes=null;}
@@ -2239,10 +2252,36 @@ public sealed class QuickLaunch : NUIApplication {
     }
     if(bytes==null||bytes.Length<=2048)return "";
     File.WriteAllBytes(file+".part",bytes);File.Move(file+".part",file,true);
-    Tlog("youtube art "+m.Groups[1].Value+" "+bytes.Length);
+    bool music=WatchIsMusic(client,m.Groups[1].Value);lock(ytMusic){if(ytMusic.Count>100)ytMusic.Clear();ytMusic[key]=music;}
+    try{string cat=SharedDir("ytcat");File.WriteAllText(System.IO.Path.Combine(cat,key),music?"1":"0");PruneDir(cat,new HashSet<string>{key},40);}catch{}
+    Tlog("youtube art "+m.Groups[1].Value+" "+bytes.Length+(music?" music":""));
     return file;
    }
   }catch(Exception x){Tlog("youtube art "+x.GetType().Name);return "";}
+ }
+ // Music on YouTube: the video's own category (read once per video from its page), else words of the title or a
+ // music channel ("Artist - Topic", VEVO).
+ static readonly Dictionary<string,bool> ytMusic=new Dictionary<string,bool>();
+ static bool YouTubeMusic(string title,string artist){
+  if(Regex.IsMatch(title,@"\b(musique|music|playlist|lo-?fi|official audio|audio officiel|clip officiel|official music video|lyrics?|paroles)\b",RegexOptions.IgnoreCase)
+   ||artist.EndsWith(" - Topic")||artist.IndexOf("VEVO",StringComparison.OrdinalIgnoreCase)>=0)return true;
+  string key=Hash("yt|"+title+"|"+artist);
+  lock(ytMusic){bool m;if(ytMusic.TryGetValue(key,out m))return m;}
+  try{string f=System.IO.Path.Combine(SharedDir("ytcat"),key);if(File.Exists(f)){bool m=File.ReadAllText(f).Trim()=="1";lock(ytMusic)ytMusic[key]=m;return m;}}catch{}
+  return false;
+ }
+ static bool WatchIsMusic(HttpClient client,string id){
+  try{
+   using(var resp=client.GetAsync("https://www.youtube.com/watch?v="+id,HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
+   using(var reader=new StreamReader(resp.Content.ReadAsStream())){
+    var buf=new char[65536];string tail="";int total=0;
+    while(total<4000000){int n=reader.Read(buf,0,buf.Length);if(n<=0)break;total+=n;
+     string chunk=tail+new string(buf,0,n);var c=Regex.Match(chunk,"\"category\":\"([^\"]+)\"");
+     if(c.Success)return c.Groups[1].Value=="Music";
+     tail=chunk.Length>64?chunk.Substring(chunk.Length-64):chunk;}
+   }
+  }catch(Exception x){Tlog("youtube category "+x.GetType().Name);}
+  return false;
  }
  static object NowPlaying(){
   foreach(var entity in new[]{"media_player.appletv_appletv",plexClient}){
@@ -2256,8 +2295,9 @@ public sealed class QuickLaunch : NUIApplication {
     else sub=Str(a,"media_artist");
     string picture=Str(a,"entity_picture"),image="";
     if(picture.StartsWith("/api/")){var cache=Regex.Match(picture,"[?&]cache=([^&]+)");image=HaImage(picture,"now",Hash(entity+(cache.Success?cache.Groups[1].Value:picture)));PruneDir(SharedDir("now"),new HashSet<string>{System.IO.Path.GetFileName(image)},6);}
-    else if(Str(a,"app_id")=="com.google.ios.youtube"){image=YouTubeArt(Str(a,"media_title"),Str(a,"media_artist"));if(image!="")PruneDir(SharedDir("now"),new HashSet<string>{System.IO.Path.GetFileName(image)},6);}
-    return new{Source=entity.Contains("appletv")?"Apple TV":"Plex",App=Str(a,"app_name"),Title=title,Sub=sub,State=state,Pos=Num(a,"media_position"),Dur=Num(a,"media_duration"),Updated=Str(a,"media_position_updated_at"),Image=image};
+    bool youtube=Str(a,"app_id")=="com.google.ios.youtube";
+    if(youtube&&!picture.StartsWith("/api/")){image=YouTubeArt(Str(a,"media_title"),Str(a,"media_artist"));if(image!="")PruneDir(SharedDir("now"),new HashSet<string>{System.IO.Path.GetFileName(image)},6);}
+    return new{Source=entity.Contains("appletv")?"Apple TV":"Plex",App=Str(a,"app_name"),Music=Str(a,"media_content_type")=="music"||youtube&&YouTubeMusic(Str(a,"media_title"),Str(a,"media_artist"))||Regex.IsMatch(Str(a,"app_id"),@"^(com\.deezer\.|com\.apple\.Music|com\.spotify\.|com\.apple\.podcasts)"),Title=title,Sub=sub,State=state,Pos=Num(a,"media_position"),Dur=Num(a,"media_duration"),Updated=Str(a,"media_position_updated_at"),Image=image};
    }}catch{}
   }
   return null;
@@ -2332,9 +2372,9 @@ public sealed class QuickLaunch : NUIApplication {
  static string FetchFelixJson(bool live){
   // While Félix works, ask Home Assistant to re-read the robot (at most every 16 s) so the map follows him closely.
   if(live&&(DateTime.UtcNow-felixForced).TotalSeconds>=16){felixForced=DateTime.UtcNow;HaPost("/api/services/homeassistant/update_entity","{\"entity_id\":[\"vacuum.felix\",\"image.felix_map_0\"]}");System.Threading.Thread.Sleep(1500);}
-  string json=HaGet("/api/states");if(json==null)return null;
+  var all=HaAllStates();if(all==null)return null;
   var states=new Dictionary<string,string>();var buttons=new List<string[]>();string stamp="";
-  try{using(var doc=JsonDocument.Parse(json))foreach(var s in doc.RootElement.EnumerateArray()){
+  try{using(var doc=all)foreach(var s in doc.RootElement.EnumerateArray()){
    string id=Str(s,"entity_id");
    if(id=="image.felix_map_0")stamp=Str(s,"state");
    else if(id.StartsWith("button.felix_")){string name=Str(s.GetProperty("attributes"),"friendly_name");if(name.StartsWith("Félix "))name=name.Substring(6);buttons.Add(new[]{id,name});}
