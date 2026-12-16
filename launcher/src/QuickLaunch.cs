@@ -17,8 +17,8 @@ using Tizen.NUI.BaseComponents;
 using Tizen.Applications;
 // The vendor boot unit expects this application to accept its preload request.
 // Acknowledge it and exit; interactive requests open the existing Quiet Home process.
-public sealed class QuickLaunch : NUIApplication {
- sealed class WeatherDay { public string Date="",High="",Low="",Condition=""; public int Code=-1; }
+public sealed partial class QuickLaunch : NUIApplication {
+ sealed class WeatherDay { public string Date="",High="",Low="",Condition="",Rain=""; public int Code=-1; }
  sealed class WeatherHour { public string Time="",Temperature="--°",FeelsLike="--°",Precipitation="--%",Wind="--",Day=""; public int Code=-1; }
  sealed class WeatherSummary { public int Code=-1; public string Temperature="--°",Condition="Indisponible",High="",Low=""; public List<WeatherDay> Days=new List<WeatherDay>(); public List<WeatherHour> Hours=new List<WeatherHour>(); }
  sealed class MetroDeparture { public string Destination="",Time=""; public int Minutes; public bool Realtime,AtStop; }
@@ -26,6 +26,9 @@ public sealed class QuickLaunch : NUIApplication {
  sealed class TrafficSummary { public string Updated="",Header="",Description="",Effect=""; public bool Available,HasAlert; }
  sealed class NewsArticle { public string Title="",Summary="",Url="",Published="",Source="",Image=""; [System.Text.Json.Serialization.JsonIgnore] public long Sort; }
  sealed class MarketQuote { public string Symbol="",Name=""; public double Price,Previous,Open,DayHigh,DayLow,YearHigh,YearLow,Volume; public string Exchange="",Currency=""; public long Time,Start,End; public List<double> Points=new List<double>(); public List<long> Times=new List<long>(); }
+ sealed class AssistModule { public string Kind="",Title="",Sub="",Extra=""; public double Progress=-1; public WeatherSummary Weather; public List<MarketQuote> Quotes; public List<FilmCard> Films; public List<TransitRow> Transit; public List<RowItem> Rows; public string Image=""; }
+ sealed class TransitRow { public string Line="",Color="",TextColor="",Destination=""; public List<int> Minutes=new List<int>(); }
+ sealed class FilmCard { public string Title="",Year="",Genre="",Poster=""; }
  sealed class NewsSection { public string Name=""; public List<NewsArticle> Items=new List<NewsArticle>(); }
  sealed class NewsSummary { public string Updated=""; public List<NewsSection> Sections=new List<NewsSection>(); }
  [DllImport("libc.so.6")] static extern int malloc_trim(UIntPtr pad);
@@ -121,112 +124,707 @@ public sealed class QuickLaunch : NUIApplication {
 // ---- voice assistant: the mic button (remap action "assist") → the TV's built-in microphone → Home Assistant ----
  // Speech-to-text and the agent are Groq services set up in Home Assistant. While listening the Apple TV is paused
  // (the TV's microphone also hears the film), and it plays again afterwards unless the request was to stop it.
- const string assistStt="stt.groq_voix_reconnaissance_vocale",assistAgent="conversation.groq_assistant_assist";
- Window assistWin;TextLabel assistTop,assistMain;View assistTile;Tizen.NUI.Timer assistTimer,assistClose;Animation assistPulse;
+ // The Mac runs Whisper and Qwen locally; when it sleeps, Groq takes over.
+ const string assistStt="stt.groq_voix_reconnaissance_vocale",assistAgent="conversation.groq_assistant_assist",
+  macStt="stt.mlx_whisper",macAgent="conversation.qwen_mac";
+ static string assistSttBy="";
+ Window assistWin;TextLabel assistTop,assistMain,assistSrc;View assistTile;Tizen.NUI.Timer assistTimer,assistClose;Animation assistPulse;
  static volatile int assistStage; // 0 idle, 1 listening, 2 thinking
- static volatile bool assistStop;static string assistConv="";static DateTime assistConvAt=DateTime.MinValue;
+ static volatile bool assistStop;static string assistConv="",assistBy="",assistConvBy="";static DateTime assistConvAt=DateTime.MinValue;
  static readonly System.Collections.Concurrent.ConcurrentQueue<string[]> assistUi=new System.Collections.Concurrent.ConcurrentQueue<string[]>();
+ // A question typed instead of spoken (Home Assistant event "belair_ask" {text}): same tools, agents and card.
+ static readonly System.Collections.Concurrent.ConcurrentQueue<string> pendingRemap=new System.Collections.Concurrent.ConcurrentQueue<string>();
+ static readonly System.Collections.Concurrent.ConcurrentQueue<string> pendingAsk=new System.Collections.Concurrent.ConcurrentQueue<string>();
+ static string assistTyped;
+ void AskText(string t){
+  if(assistStage!=0)return;
+  assistStop=false;assistStage=2;assistBy="";assistSttBy="typed";assistTyped=t;assistWeb=false;
+  ShowAssist("« "+t+" »","…",2);
+  if(assistTimer==null){assistTimer=new Tizen.NUI.Timer(100);assistTimer.Tick+=(o,e)=>{
+    while(assistUi.TryDequeue(out var u)){if(u.Length>3&&u[3]!=assistGen.ToString())continue;ShowAssist(u[0],u[1],int.Parse(u[2]));}
+    if(assistWin==null&&assistStage==0){assistTimer=null;return false;}return true;};assistTimer.Start();}
+  Task.Run(AssistRun);
+ }
+ // Double press: close the card and drop whatever is still being answered.
+ void CancelAssist(){
+  assistGen++;assistStop=true;Tlog("assist cancelled by double press");
+  while(assistUi.TryDequeue(out _)){}
+  CloseAssist();assistStage=0;assistTyped=null;
+ }
+ static volatile int assistGen;
  void Assist(){
   if(assistStage==1){assistStop=true;Tlog("assist stop by key");return;} // second press: that's all
   if(assistStage==2)return;
-  assistStop=false;assistStage=1;
+  assistStop=false;assistStage=1;assistBy="";assistSttBy="";assistWeb=false;
   ShowAssist("Assistant","Je t’écoute…",1);
   if(assistTimer==null){assistTimer=new Tizen.NUI.Timer(100);assistTimer.Tick+=(o,e)=>{
-    while(assistUi.TryDequeue(out var u))ShowAssist(u[0],u[1],int.Parse(u[2]));
+    while(assistUi.TryDequeue(out var u)){if(u.Length>3&&u[3]!=assistGen.ToString())continue;ShowAssist(u[0],u[1],int.Parse(u[2]));}
     if(assistWin==null&&assistStage==0){assistTimer=null;return false;}return true;};assistTimer.Start();}
   KeepWarm();Task.Run(AssistRun);
  }
  // stage 1 listening (red, pulsing), 2 thinking (amber), 3 answer (stays a while, then closes)
  void ShowAssist(string top,string main,int stage){
   try{
-   const int w=640,h=136;
+   var mod=stage==3?assistModule:null;
+   int w=mod!=null&&mod.Kind!="text"||main.Length>150?820:640;
+   int textW=w-140;float px=main.Length>420?22:25;int textH=MeasureText(main,textW,px);
+   if(mod!=null&&mod.Kind=="text")mod=null;
+   int modH=mod==null||mod.Kind=="text"?0:ModuleHeight(mod)+12,h=50+textH+modH+40;
+   if(assistWin!=null&&(assistW!=w||assistH!=h)){try{assistWin.Hide();assistWin.Dispose();}catch{}assistWin=null;assistPulse?.Stop();assistPulse=null;}
    if(assistWin==null){
+    assistW=w;assistH=h;
     assistWin=new Window("BelAirAssist",new Rectangle(1920-w-40,40,w,h),true);
     assistWin.Type=WindowType.Notification;assistWin.SetNotificationLevel(NotificationLevel.High);assistWin.SetAcceptFocus(false);assistWin.BackgroundColor=new Color(0,0,0,0);
-    var card=new View{Size2D=new Size2D(w,h),BackgroundColor=new Color(.07f,.09f,.14f,.92f),CornerRadius=new Vector4(28,28,28,28),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.14f)};
-    assistTile=new View{Position2D=new Position2D(24,(h-72)/2),Size2D=new Size2D(72,72),CornerRadius=new Vector4(36,36,36,36),PivotPoint=new Position(.5f,.5f,.5f)};card.Add(assistTile);
+    var card=new View{Size2D=new Size2D(w,h),BackgroundColor=new Color(.07f,.09f,.14f,.94f),CornerRadius=new Vector4(28,28,28,28),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.14f)};
+    int ty=mod==null?(h-72)/2:24;
+    assistTile=new View{Position2D=new Position2D(24,ty),Size2D=new Size2D(72,72),CornerRadius=new Vector4(36,36,36,36),PivotPoint=new Position(.5f,.5f,.5f)};card.Add(assistTile);
     string pic=BannerPicture("micro");if(pic!="")assistTile.Add(new ImageView{ResourceUrl=pic,Position2D=new Position2D(16,16),Size2D=new Size2D(40,40),FittingMode=FittingModeType.ShrinkToFit});
     assistTop=new TextLabel{Position2D=new Position2D(116,18),Size2D=new Size2D(w-140,30),PixelSize=19,TextColor=new Color(1,1,1,.62f),VerticalAlignment=VerticalAlignment.Center,Ellipsis=true};card.Add(assistTop);
-    assistMain=new TextLabel{Position2D=new Position2D(116,50),Size2D=new Size2D(w-140,70),PixelSize=25,TextColor=Color.White,MultiLine=true,LineWrapMode=LineWrapMode.Word,VerticalAlignment=VerticalAlignment.Top,Ellipsis=true};card.Add(assistMain);
+    assistMain=new TextLabel{Position2D=new Position2D(116,50),Size2D=new Size2D(w-140,textH),PixelSize=px,TextColor=Color.White,MultiLine=true,LineWrapMode=LineWrapMode.Word,VerticalAlignment=VerticalAlignment.Top,Ellipsis=true};card.Add(assistMain);
+    if(mod!=null&&mod.Kind!="text")try{var box=new View{Position2D=new Position2D(24,50+textH+6),Size2D=new Size2D(w-48,modH-12)};BuildModule(box,mod,w-48);card.Add(box);}catch(Exception x){Tlog("assist module "+x.GetType().Name+" "+x.Message);}
+    // which services did the work: speech-to-text, then the agent that answered
+    assistSrc=new TextLabel{Position2D=new Position2D(116,h-36),Size2D=new Size2D(w-140,24),PixelSize=16,TextColor=new Color(1,1,1,.45f),VerticalAlignment=VerticalAlignment.Center,Ellipsis=true};card.Add(assistSrc);
     assistWin.Add(card);assistWin.Show();
    }
-   assistTop.Text=top;assistMain.Text=main;
+   assistTop.Text=top;assistMain.Text=main;assistMain.PixelSize=px;
+   assistSrc.Text=stage==1?(assistMic=="tv"?"Micro de la TV":""):stage==2?"Voix : "+SttLabel():"Voix : "+SttLabel()+(assistBy!=""?" · Réponse : "+AgentLabel(assistBy):"");
    assistTile.BackgroundColor=new Color(stage==1?"#E5484D":stage==2?"#E5A00D":"#7C5CFF");
    assistPulse?.Stop();assistPulse=null;assistTile.Scale=new Vector3(1,1,1);
    if(stage==1){assistPulse=new Animation(900){Looping=true};var k=new KeyFrames();k.Add(0,new Vector3(1,1,1));k.Add(.5f,new Vector3(1.12f,1.12f,1));k.Add(1,new Vector3(1,1,1));assistPulse.AnimateBetween(assistTile,"Scale",k);assistPulse.Play();}
    assistClose?.Stop();assistClose=null;
-   if(stage==3){assistClose=new Tizen.NUI.Timer((uint)Math.Min(20000,8000+main.Length*60));assistClose.Tick+=(o,e)=>{CloseAssist();return false;};assistClose.Start();}
+   if(stage==3){uint ms=(uint)(mod!=null&&mod.Kind!="text"?25000:Math.Min(30000,8000+main.Length*60));assistClose=new Tizen.NUI.Timer(ms);assistClose.Tick+=(o,e)=>{CloseAssist();return false;};assistClose.Start();}
   }catch(Exception x){Tlog("assist ui "+x.GetType().Name+" "+x.Message);}
+ }
+ int assistW,assistH;
+ // Height of the answer once wrapped at this width (2 lines at least, 16 at most; longer ones end with "…").
+ static int MeasureText(string t,int width,float px){
+  int line=(int)Math.Ceiling(px*1.36f),h=0;
+  try{var probe=new TextLabel{Text=t,PixelSize=px,MultiLine=true,LineWrapMode=LineWrapMode.Word};h=(int)Math.Ceiling(probe.GetHeightForWidth(width));probe.Dispose();}catch{}
+  if(h<=0)h=(int)Math.Ceiling(t.Length*px*.52f/width+1)*line;
+  return Math.Max(2*line,Math.Min(16*line,h+6));
+ }
+ static int ModuleHeight(AssistModule m){
+  switch(m.Kind){
+   case "playing":return 104;
+   case "weather":return 300;
+   case "markets":return m.Quotes.Count*60;
+   case "films":return 318;
+   case "transit":return m.Transit.Count*56;
+   default:return Math.Max(0,ModuleHeightMore(m));
+  }
+ }
+ static TextLabel Lbl(string t,int x,int y,int w,int h,float px,Color c,HorizontalAlignment ha=HorizontalAlignment.Begin){
+  return new TextLabel{Text=t,Position2D=new Position2D(x,y),Size2D=new Size2D(w,h),PixelSize=px,TextColor=c,HorizontalAlignment=ha,VerticalAlignment=VerticalAlignment.Center,Ellipsis=true};
+ }
+ static string WeatherIcon(int code){return code<=1?"soleil":code<=3||code==45||code==48?"nuage":code>=71&&code<=77||code==85||code==86?"neige":code<0?"nuage":"pluie";}
+ static ImageView Pic(string name,int x,int y,int size){string f=BannerPicture(name);return new ImageView{ResourceUrl=f,Position2D=new Position2D(x,y),Size2D=new Size2D(size,size),FittingMode=FittingModeType.ShrinkToFit};}
+ static void BuildModule(View box,AssistModule m,int w){
+  if(BuildModuleMore(box,m,w))return;
+  var dim=new Color(1,1,1,.6f);var faint=new Color(1,1,1,.08f);
+  if(m.Kind=="playing"){
+   box.Add(Lbl(m.Title,0,0,w,40,28,Color.White));box.Add(Lbl(m.Sub,0,40,w,28,19,dim));
+   if(m.Progress>=0){box.Add(new View{Position2D=new Position2D(0,82),Size2D=new Size2D(w-150,6),BackgroundColor=new Color(1,1,1,.18f),CornerRadius=new Vector4(3,3,3,3)});
+    box.Add(new View{Position2D=new Position2D(0,82),Size2D=new Size2D(Math.Max(6,(int)((w-150)*m.Progress)),6),BackgroundColor=new Color("#7C5CFF"),CornerRadius=new Vector4(3,3,3,3)});
+    box.Add(Lbl(m.Extra,w-138,70,138,30,17,dim,HorizontalAlignment.End));}
+   return;
+  }
+  if(m.Kind=="weather"){
+   var wx=m.Weather;
+   int focus=m.Extra.StartsWith("day:")?int.Parse(m.Extra.Substring(4)):-1;
+   int from=-1,to=-1;if(m.Extra.StartsWith("span:")){var pr=m.Extra.Substring(5).Split('-');from=int.Parse(pr[0]);to=int.Parse(pr[1]);}
+   DateTime d0=wx.Days.Count>0&&DateTime.TryParse(wx.Days[0].Date,out var dd0)?dd0:DateTime.Today;
+   Func<int,string> dname=i=>{string n=i==0?"aujourd’hui":i==1?"demain":d0.AddDays(i).ToString("dddd",fr);return char.ToUpper(n[0])+n.Substring(1);};
+   string place=m.Title!=""?m.Title+" · ":"";
+   if(focus>0&&focus<wx.Days.Count){var fd=wx.Days[focus];
+    box.Add(Pic(WeatherIcon(fd.Code),0,4,72));box.Add(Lbl(fd.High,88,0,150,80,58,Color.White));
+    box.Add(Lbl(place+dname(focus)+" · "+fd.Condition,240,8,w-240,34,24,Color.White));box.Add(Lbl("Max "+fd.High+" · Min "+fd.Low+(fd.Rain!=""?" · Pluie "+fd.Rain.Replace("%"," %"):""),240,42,w-240,30,19,dim));}
+   else{
+    box.Add(Pic(WeatherIcon(wx.Code),0,4,72));box.Add(Lbl(wx.Temperature,88,0,150,80,58,Color.White));
+    box.Add(Lbl(place+(from>=0?char.ToUpper(m.Sub[0])+m.Sub.Substring(1)+" · ":"")+wx.Condition,240,8,w-240,34,24,Color.White));box.Add(Lbl(wx.Days.Count>0?"Max "+wx.Days[0].High+" · Min "+wx.Days[0].Low:"",240,42,w-240,30,19,dim));}
+   box.Add(new View{Position2D=new Position2D(0,92),Size2D=new Size2D(w,96),BackgroundColor=faint,CornerRadius=new Vector4(16,16,16,16)});
+   if(from>=0){
+    // several days: one column per day, with the rain chance
+    var idx=Enumerable.Range(from,to-from+1).Take(7).ToList();int cw=w/Math.Max(1,idx.Count);
+    for(int k=0;k<idx.Count;k++){var dd=wx.Days[idx[k]];int x=k*cw;
+     box.Add(Lbl(dname(idx[k]),x,96,cw,24,17,dim,HorizontalAlignment.Center));box.Add(Pic(WeatherIcon(dd.Code),x+cw/2-14,122,28));
+     box.Add(Lbl(dd.High+" / "+dd.Low,x,152,cw,28,18,Color.White,HorizontalAlignment.Center));
+     box.Add(Lbl(dd.Condition,x,200,cw,26,15,dim,HorizontalAlignment.Center));
+     box.Add(Lbl(dd.Rain!=""?"Pluie "+dd.Rain.Replace("%"," %"):"",x,234,cw,28,18,Color.White,HorizontalAlignment.Center));}
+    return;
+   }
+   // the hours of the day asked (8h to 23h for a later day), then the following days
+   var hours=focus>0?wx.Hours.Where(h=>h.Day==d0.AddDays(focus).ToString("yyyy-MM-dd")&&new[]{"08","11","14","17","20","23"}.Any(t=>h.Time.StartsWith(t))).Take(6).ToList():wx.Hours.Take(6).ToList();
+   int hw=w/6;
+   for(int i=0;i<hours.Count;i++){var hr=hours[i];int x=i*hw;
+    box.Add(Lbl(hr.Time.Replace(":00","h"),x,96,hw,24,17,dim,HorizontalAlignment.Center));box.Add(Pic(WeatherIcon(hr.Code),x+hw/2-14,122,28));
+    box.Add(Lbl(hr.Temperature+(hr.Precipitation!="--%"&&hr.Precipitation!="0%"?"  "+hr.Precipitation:""),x,152,hw,28,18,Color.White,HorizontalAlignment.Center));}
+   int start=Math.Max(1,focus+1);
+   var days=wx.Days.Skip(start).Take(4).ToList();int dw=w/Math.Max(1,days.Count);
+   for(int i=0;i<days.Count;i++){var dd=days[i];int x=i*dw;
+    box.Add(Lbl(dname(start+i),x,200,dw,26,18,dim,HorizontalAlignment.Center));box.Add(Pic(WeatherIcon(dd.Code),x+dw/2-16,228,32));
+    box.Add(Lbl(dd.High+" / "+dd.Low,x,262,dw,28,19,Color.White,HorizontalAlignment.Center));}
+   return;
+  }
+  if(m.Kind=="markets"){
+   for(int i=0;i<m.Quotes.Count;i++){var q=m.Quotes[i];int y=i*60;double pct=BPct(q);var col=new Color(pct>=0?"#2FBF71":"#E5484D");
+    box.Add(new View{Position2D=new Position2D(0,y),Size2D=new Size2D(w,52),BackgroundColor=faint,CornerRadius=new Vector4(14,14,14,14)});
+    box.Add(Lbl(q.Name,16,y,250,52,21,Color.White));box.Add(Lbl(Price(q),270,y,190,52,21,Color.White,HorizontalAlignment.End));
+    box.Add(new View{Position2D=new Position2D(476,y+11),Size2D=new Size2D(104,30),BackgroundColor=col,CornerRadius=new Vector4(15,15,15,15)});
+    box.Add(Lbl((pct>=0?"+":"")+pct.ToString("0.00",fr)+" %",476,y+11,104,30,17,Color.White,HorizontalAlignment.Center));
+    if(q.Points.Count>2){double lo=q.Points.Min(),hi=q.Points.Max();if(q.Previous>0){lo=Math.Min(lo,q.Previous);hi=Math.Max(hi,q.Previous);}double span=Math.Max(1e-9,hi-lo);
+     int n=Math.Min(36,q.Points.Count),sx=600,sw=w-sx-12;float bw=(float)sw/n;
+     for(int k=0;k<n;k++){double v=q.Points[(int)((long)k*(q.Points.Count-1)/Math.Max(1,n-1))];int bh=Math.Max(2,(int)((v-lo)/span*34));
+      box.Add(new View{Position2D=new Position2D(sx+(int)(k*bw),y+44-bh),Size2D=new Size2D(Math.Max(2,(int)bw-1),bh),BackgroundColor=new Color(col.R,col.G,col.B,.75f)});}}}
+   return;
+  }
+  if(m.Kind=="films"){
+   int n=m.Films.Count,cw=w/3,pw=180,ph=240;
+   for(int i=0;i<n;i++){var f=m.Films[i];int x=i*cw+(cw-pw)/2;
+    var frame=new View{Position2D=new Position2D(x,0),Size2D=new Size2D(pw,ph),BackgroundColor=faint,CornerRadius=new Vector4(14,14,14,14),ClippingMode=ClippingModeType.ClipChildren};
+    if(f.Poster!="")frame.Add(new ImageView{ResourceUrl=f.Poster,Size2D=new Size2D(pw,ph),FittingMode=FittingModeType.ScaleToFill,CornerRadius=new Vector4(14,14,14,14)});
+    else frame.Add(Lbl(f.Title,10,0,pw-20,ph,20,Color.White,HorizontalAlignment.Center));
+    box.Add(frame);
+    box.Add(Lbl(f.Title,i*cw+6,ph+6,cw-12,30,20,Color.White,HorizontalAlignment.Center));
+    box.Add(Lbl(string.Join(" · ",new[]{f.Year,f.Genre}.Where(t=>t!="")),i*cw+6,ph+38,cw-12,26,16,dim,HorizontalAlignment.Center));}
+   return;
+  }
+  if(m.Kind=="transit"){
+   for(int i=0;i<m.Transit.Count;i++){var t=m.Transit[i];int y=i*56;
+    box.Add(new View{Position2D=new Position2D(0,y),Size2D=new Size2D(w,48),BackgroundColor=faint,CornerRadius=new Vector4(14,14,14,14)});
+    string shortLine=t.Line.Split(' ').Last();Color bg,fg;try{bg=new Color("#"+(t.Color!=""?t.Color:"7C5CFF"));fg=new Color("#"+(t.TextColor!=""?t.TextColor:"FFFFFF"));}catch{bg=new Color("#7C5CFF");fg=Color.White;}
+    box.Add(new View{Position2D=new Position2D(10,y+6),Size2D=new Size2D(60,36),BackgroundColor=bg,CornerRadius=new Vector4(18,18,18,18)});
+    box.Add(Lbl(shortLine,10,y+6,60,36,20,fg,HorizontalAlignment.Center));
+    box.Add(Lbl(t.Line.Contains(" ")?t.Line.Substring(0,t.Line.LastIndexOf(' ')):"",82,y,90,48,15,dim));
+    box.Add(Lbl(t.Destination,172,y,w-172-230,48,21,Color.White));
+    box.Add(Lbl(string.Join(" · ",t.Minutes.Select(x=>x==0?"à quai":x+" min")),w-230,y,218,48,21,Color.White,HorizontalAlignment.End));}
+   return;
+  }
  }
  void CloseAssist(){
   assistClose?.Stop();assistClose=null;assistPulse?.Stop();assistPulse=null;
   try{assistWin?.Hide();assistWin?.Dispose();}catch{}
-  assistWin=null;assistTop=null;assistMain=null;assistTile=null;
+  assistWin=null;assistTop=null;assistMain=null;assistSrc=null;assistTile=null;assistW=0;assistH=0;
  }
  static void AssistRun(){
-  bool paused=false;string heard="";
+  bool paused=false;string heard="";string gen=assistGen.ToString();runGen=gen;string said=null;var runClock=Stopwatch.StartNew();
   try{
+   string typed=assistTyped;assistTyped=null;
+   if(typed!=null){heard=typed;macUp=MacAwake();goto answer;}
    try{string js=HaGet("/api/states/media_player.appletv_appletv");if(js!=null)using(var d=JsonDocument.Parse(js))paused=Str(d.RootElement,"state")=="playing";}catch{}
-   if(paused)HaPost("/api/services/media_player/media_pause","{\"entity_id\":\"media_player.appletv_appletv\"}");
+   if(paused)Task.Run(()=>HaPost("/api/services/media_player/media_pause","{\"entity_id\":\"media_player.appletv_appletv\"}"));
+   Task.Run(WarmMac);
    bool spoke;byte[] pcm=RecordSpeech(out spoke);
-   if(!spoke){assistUi.Enqueue(new[]{"Assistant","Je n’ai rien entendu.","3"});return;}
-   assistStage=2;assistUi.Enqueue(new[]{"Assistant","Je réfléchis…","2"});
-   heard=(Transcribe(pcm)??"").Trim();
-   if(heard==""){assistUi.Enqueue(new[]{"Assistant","Je n’ai pas compris, réessaie.","3"});return;}
-   assistUi.Enqueue(new[]{"« "+heard+" »","…","2"});
-   string answer=Converse(heard);
-   assistUi.Enqueue(new[]{"« "+heard+" »",answer!=""?answer:"L’assistant ne répond pas pour le moment.","3"});
-  }catch(Exception x){Tlog("assist "+x.GetType().Name+" "+x.Message);assistUi.Enqueue(new[]{"Assistant","L’assistant a rencontré une erreur.","3"});}
+   if(!spoke){said="(rien entendu)";assistUi.Enqueue(new[]{"Assistant","Je n’ai rien entendu.","3",gen});return;}
+   assistStage=2;assistUi.Enqueue(new[]{"Assistant","Je réfléchis…","2",gen});
+   macDown=false;heard=(Transcribe(pcm)??"").Trim();
+   if(heard!=""&&Gibberish(heard)){Tlog("assist gibberish: "+heard);said="(transcription rejetée)";assistUi.Enqueue(new[]{"Assistant","Je n’ai pas bien compris, réessaie.","3",gen});return;}
+   if(heard==""){said=macDown?"(Mac indisponible)":"(rien compris)";assistUi.Enqueue(new[]{"Assistant",macDown?"Le Mac est en veille ou ne répond pas : je ne peux pas transcrire.":"Je n’ai pas compris, réessaie.","3",gen});return;}
+   assistUi.Enqueue(new[]{"« "+heard+" »","…","2",gen});
+   answer:
+   assistModule=null;assistHeardTop="« "+heard+" »";
+   string answer=MemoryCommand(heard,out string rerun);
+   if(rerun!=null){Tlog("assist rerun: "+rerun);heard=rerun;assistHeardTop="« "+heard+" »";assistUi.Enqueue(new[]{assistHeardTop,"…","2",gen});}
+   answer=answer??NotesCommand(heard)??TimerCommand(heard)??MediaCommand(heard,ref paused)??VolumeCommand(heard)??SourceCommand(heard)??AppSearch(heard,ref paused)??AppCommand(heard,ref paused)??AssistTools(heard)??Converse(heard);
+   said=answer;
+   assistUi.Enqueue(new[]{"« "+heard+" »",answer!=""?answer:"L’assistant ne répond pas pour le moment.","3",gen});
+   if(answer!=""&&assistBy!="mémoire")Remember(heard,answer);
+  }catch(Exception x){Tlog("assist "+x.GetType().Name+" "+x.Message);said="(erreur "+x.GetType().Name+")";assistUi.Enqueue(new[]{"Assistant","L’assistant a rencontré une erreur.","3",gen});}
   finally{
-   assistStage=0;
+   if(gen==assistGen.ToString())assistStage=0;
+   if(said!=null)LogRequest(heard,assistBy==""?"aucun":assistBy,runClock.ElapsedMilliseconds,said);
    if(paused&&!Regex.IsMatch(heard,@"pause|stop|arr[eê]t|coupe|[ée]tein",RegexOptions.IgnoreCase))HaPost("/api/services/media_player/media_play","{\"entity_id\":\"media_player.appletv_appletv\"}");
   }
  }
- // 16 kHz mono from the TV's built-in microphone, 50 ms at a time. The first 300 ms give the room's noise level;
- // speech starts above it, and 800 ms back near it ends the recording (8 s at most, or a second press on the mic button).
+ // Speech capture, 16 kHz 16-bit mono in 50 ms chunks: the remote's own microphone when it answers, else the TV's.
+ // Speech starts when the level rises well above the quietest moment heard so far, and ends after 700 ms back down
+ // (relative to the quiet level and to how loud the speech was), at 10 s, or on a second press of the mic button.
+ // The Mac may have pushed Qwen out of memory while idle: a one-token chat during the speech pages it back in.
+ // (Whisper stays wired in memory on the Mac; a silent clip made it hallucinate for seconds.)
+ static void WarmMac(){
+  var sw=Stopwatch.StartNew();
+  try{
+   if(!MacAwake())return;
+   OllamaChat(new[]{new[]{"user","ok"}},false,1);
+   Tlog("assist warm "+sw.ElapsedMilliseconds+"ms");
+  }catch(Exception x){Tlog("assist warm "+x.GetType().Name);}
+ }
  static byte[] RecordSpeech(out bool spoke){
-  spoke=false;var ms=new MemoryStream();var sw=Stopwatch.StartNew();double floor=0,peak=0;int n=0,quiet=0;
-  var psi=new ProcessStartInfo("/usr/bin/parecord","--device=tizentv-builtin-source --rate=16000 --channels=1 --format=s16le --raw"){RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+  byte[] r=RecordRemote(out spoke);if(r!=null){assistMic="remote";return r;}
+  assistMic="tv";return RecordBuiltin(out spoke);
+ }
+ static string assistMic="";
+ static byte[] RecordBuiltin(out bool spoke){
+  // media.role voice-recognition: the TV's audio server ducks every other sound to 0 while this records
+  var psi=new ProcessStartInfo("/usr/bin/parecord","--device=tizentv-builtin-source --rate=16000 --channels=1 --format=s16le --raw --property=media.role=voice-recognition"){RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
   using(var p=Process.Start(psi)){
    var st=p.StandardOutput.BaseStream;var buf=new byte[1600];
-   while(!assistStop&&sw.ElapsedMilliseconds<8000){
-    int got=0;while(got<buf.Length){int k=st.Read(buf,got,buf.Length-got);if(k<=0)break;got+=k;}
-    if(got<=0)break;ms.Write(buf,0,got);
-    double sum=0;for(int i=0;i+1<got;i+=2){double v=(short)(buf[i]|buf[i+1]<<8);sum+=v*v;}double rms=Math.Sqrt(sum/Math.Max(1,got/2));n++;peak=Math.Max(peak,rms);
-    if(n<=6){floor=Math.Max(floor,rms);continue;}
-    if(!spoke){if(rms>Math.Max(500,floor*2.2)){spoke=true;quiet=0;}else if(sw.ElapsedMilliseconds>5000)break;}
-    else{if(rms<Math.Max(350,floor*1.5))quiet++;else quiet=0;if(quiet>=16)break;}
-   }
+   byte[] res=Capture(()=>{int got=0;while(got<buf.Length){int k=st.Read(buf,got,buf.Length-got);if(k<=0)break;got+=k;}return got<=0?null:buf.AsSpan(0,got).ToArray();},"tv",out spoke);
    try{p.Kill();}catch{}
+   return res;
+  }
+ }
+ static byte[] Capture(Func<byte[]> next,string mic,out bool spoke){
+  spoke=false;var ms=new MemoryStream();var sw=Stopwatch.StartNew();double floor=1e9,peak=0,speechPeak=0;int quiet=0,loud=0;long startAt=0;
+  var trace=new System.Text.StringBuilder();
+  while(!assistStop&&sw.ElapsedMilliseconds<10000){
+   byte[] c=next();if(c==null)break;ms.Write(c,0,c.Length);
+   double sum=0;for(int i=0;i+1<c.Length;i+=2){double v=(short)(c[i]|c[i+1]<<8);sum+=v*v;}double rms=Math.Sqrt(sum/Math.Max(1,c.Length/2));
+   peak=Math.Max(peak,rms);floor=Math.Max(60,Math.Min(floor,rms));if(trace.Length<400)trace.Append((int)(rms/100)).Append(' ');
+   if(!spoke){
+    if(sw.ElapsedMilliseconds>250&&rms>Math.Max(400,floor*3)){if(++loud>=2){spoke=true;startAt=sw.ElapsedMilliseconds;quiet=0;speechPeak=rms;}}else loud=0;
+    if(!spoke&&sw.ElapsedMilliseconds>5000)break;
+   }else{
+    speechPeak=Math.Max(speechPeak,rms);
+    if(rms<Math.Max(floor*2.5,speechPeak*.12))quiet++;else quiet=0;
+    if(quiet>=14&&sw.ElapsedMilliseconds-startAt>500)break;
+   }
   }
   if(assistStop&&ms.Length>16000)spoke=true; // stopped by hand: send what was said
-  Tlog("assist rec "+ms.Length/32+"ms floor="+(int)floor+" peak="+(int)peak+" spoke="+spoke);
+  Tlog("assist rec "+mic+" "+ms.Length/32+"ms floor="+(int)floor+" peak="+(int)peak+" speech="+(int)speechPeak+" spoke="+spoke+" trace="+trace);
   return ms.ToArray();
+ }
+
+ // The remote's microphone over Bluetooth, as YouTube's voice search uses it: the TV asks the remote to send its voice
+ // and the audio arrives through a callback of the TV's Bluetooth library. The callback's exact layout is not
+ // documented, so it is recognised from the first call (our user_data marks which argument is which).
+ [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void RcAudioCb(IntPtr a,IntPtr b,IntPtr c);
+ [DllImport("libcapi-network-bluetooth.so.0")] static extern int bt_initialize();
+ [DllImport("libcapi-network-bluetooth-tv.so.0")] static extern int bt_hid_set_audio_data_receive_cb(RcAudioCb cb,IntPtr ud);
+ [DllImport("libcapi-network-bluetooth-tv.so.0")] static extern int bt_hid_rc_start_sending_voice(string addr);
+ [DllImport("libcapi-network-bluetooth-tv.so.0")] static extern int bt_hid_rc_stop_sending_voice(string addr);
+ static RcAudioCb rcCb;static bool rcReady;static int rcCalls;static volatile bool rcOn;
+ static readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> rcAudio=new System.Collections.Concurrent.ConcurrentQueue<byte[]>();
+ static readonly IntPtr rcMark=(IntPtr)0x5A5A;
+ static void OnRcAudio(IntPtr a,IntPtr b,IntPtr c){
+  try{
+   int n=++rcCalls;IntPtr data=IntPtr.Zero;int len=0;string how="";
+   long A=(uint)a.ToInt32(),B=(uint)b.ToInt32();bool small(long v)=>v>0&&v<=65536;
+   IntPtr st=IntPtr.Zero;
+   if(b==rcMark)st=a;                                  // (struct*, user_data)
+   else if(c==rcMark){if(A<0x10000)st=b;else if(small(B)){data=a;len=(int)B;how="ptr,len";}else st=a;}
+   if(st!=IntPtr.Zero&&(uint)st.ToInt32()>0x10000){
+    long f0=(uint)Marshal.ReadInt32(st,0),f1=(uint)Marshal.ReadInt32(st,4);
+    if(f0>0x10000&&small(f1)){data=(IntPtr)f0;len=(int)f1;how="struct{ptr,len}";}
+    else if(f1>0x10000&&small(f0)){data=(IntPtr)f1;len=(int)f0;how="struct{len,ptr}";}
+    if(n<=3)Tlog("rcmic cb#"+n+" a="+A.ToString("x")+" b="+B.ToString("x")+" f0="+f0.ToString("x")+" f1="+f1.ToString("x"));
+   }else if(n<=3)Tlog("rcmic cb#"+n+" a="+A.ToString("x")+" b="+B.ToString("x"));
+   if(data==IntPtr.Zero||len<=0)return;
+   var buf=new byte[len];Marshal.Copy(data,buf,0,len);
+   if(n<=3){var hx=new System.Text.StringBuilder();for(int i=0;i<Math.Min(16,len);i++)hx.Append(buf[i].ToString("x2"));Tlog("rcmic "+how+" len="+len+" head="+hx);}
+   if(rcOn)rcAudio.Enqueue(buf);
+  }catch(Exception x){Tlog("rcmic cb "+x.GetType().Name);}
+ }
+ static byte[] RecordRemote(out bool spoke){
+  spoke=false;
+  try{
+   if(!rcReady){int i0=bt_initialize();rcCb=OnRcAudio;int i1=bt_hid_set_audio_data_receive_cb(rcCb,rcMark);Tlog("rcmic init bt="+i0+" cb="+i1);rcReady=i1==0;if(!rcReady)return null;}
+   while(rcAudio.TryDequeue(out _)){}rcCalls=0;
+   rcOn=true;int r=bt_hid_rc_start_sending_voice(null);Tlog("rcmic start "+r);
+   if(r!=0){rcOn=false;return null;}
+   var sw=Stopwatch.StartNew();while(rcAudio.IsEmpty&&sw.ElapsedMilliseconds<900&&!assistStop)System.Threading.Thread.Sleep(10);
+   if(rcAudio.IsEmpty){Tlog("rcmic no audio after "+sw.ElapsedMilliseconds+"ms");try{bt_hid_rc_stop_sending_voice(null);}catch{}rcOn=false;return null;}
+   Tlog("rcmic first audio after "+sw.ElapsedMilliseconds+"ms");
+   var all=new MemoryStream();var pend=new List<byte>();var clock=Stopwatch.StartNew();
+   byte[] res=Capture(()=>{
+    while(pend.Count<1600){if(rcAudio.TryDequeue(out var c)){all.Write(c,0,c.Length);pend.AddRange(c);}else{if(clock.ElapsedMilliseconds>12000||assistStop&&pend.Count==0)return null;
+     if(assistStop){var tail=pend.ToArray();pend.Clear();return tail;}System.Threading.Thread.Sleep(5);}}
+    var o=pend.GetRange(0,1600).ToArray();pend.RemoveRange(0,1600);return o;},"remote",out spoke);
+   try{Tlog("rcmic stop "+bt_hid_rc_stop_sending_voice(null)+" bytes="+all.Length+" in "+clock.ElapsedMilliseconds+"ms");}catch{}
+   rcOn=false;
+   try{File.WriteAllBytes("/tmp/belair-remote.raw",all.ToArray());}catch{}
+   return res;
+  }catch(Exception x){Tlog("rcmic "+x.GetType().Name+" "+x.Message);rcOn=false;return null;}
  }
  static string Transcribe(byte[] pcm){
   LoadHaConfig();
   var wav=new MemoryStream();var bw=new BinaryWriter(wav);
   bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));bw.Write(36+pcm.Length);bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));bw.Write(16);bw.Write((short)1);bw.Write((short)1);bw.Write(16000);bw.Write(32000);bw.Write((short)2);bw.Write((short)16);
   bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));bw.Write(pcm.Length);bw.Write(pcm);bw.Flush();var bytes=wav.ToArray();
+  macUp=MacAwake();
+  if(macUp){string t=SttOnce(bytes,macStt,"fr");if(t!=null){assistSttBy=macStt;return t;}macUp=false;}
+  // No cloud fallback (Groq's free tier rate-limits): without the Mac there is no transcription.
+  assistSttBy=macStt;macDown=true;return null;
+ }
+ static bool macUp,macDown;
+ // One quick question to Home Assistant: is the Mac's Whisper reachable? Its entity turns unavailable while the Mac sleeps.
+ static bool MacAwake(){
+  string r=HaPostJson("/api/template",JsonSerializer.Serialize(new{template="{{ states('"+macStt+"') != 'unavailable' and states('"+macStt+"') != '' }}"}));
+  bool up=(r??"").Trim().Equals("True",StringComparison.OrdinalIgnoreCase);Tlog("assist mac "+(up?"up":"down"));return up;
+ }
+ static string SttOnce(byte[] bytes,string ent,string lang){
   foreach(var b in haUrls){var sw=Stopwatch.StartNew();try{
    var ct=new ByteArrayContent(bytes);ct.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
-   var req=new HttpRequestMessage(HttpMethod.Post,b+"/api/stt/"+assistStt){Content=ct};req.Headers.TryAddWithoutValidation("X-Speech-Content","format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language=fr-FR");
-   using(var resp=HaClient().SendAsync(req).GetAwaiter().GetResult()){string js=resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();Tlog("assist stt "+(int)resp.StatusCode+" "+sw.ElapsedMilliseconds+"ms");
-    if(resp.IsSuccessStatusCode)using(var d=JsonDocument.Parse(js))return Str(d.RootElement,"text");}
-  }catch(Exception x){Tlog("assist stt "+x.GetType().Name);}}
+   var req=new HttpRequestMessage(HttpMethod.Post,b+"/api/stt/"+ent){Content=ct};req.Headers.TryAddWithoutValidation("X-Speech-Content","format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language="+lang);
+   using(var resp=HaClient().SendAsync(req).GetAwaiter().GetResult()){string js=resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();Tlog("assist stt "+ent+" "+(int)resp.StatusCode+" "+sw.ElapsedMilliseconds+"ms");
+    if(resp.IsSuccessStatusCode)using(var d=JsonDocument.Parse(js)){if(Str(d.RootElement,"result")=="success")return Str(d.RootElement,"text");}}
+  }catch(Exception x){Tlog("assist stt "+ent+" "+x.GetType().Name);}}
   return null;
  }
- // The answer as text; follow-up questions within 3 minutes keep the same conversation.
+ // "Lance Netflix", "ouvre YouTube", "mets Disney+"…: any app of the Apple TV's list, by name or a usual alias.
+ static readonly Regex askApp=new Regex(@"\b(lance[rz]?|ouvre[rz]?|ouvrir|mets|met|mettre|mettez|d[ée]marre[rz]?|va sur|allez sur|affiche[rz]?|passe sur)\b",RegexOptions.IgnoreCase);
+ static readonly Dictionary<string,string[]> appAliases=new Dictionary<string,string[]>{
+  {"Prime Video",new[]{"prime","amazon"}},{"CANAL+",new[]{"canal","canal plus","mycanal"}},{"france•tv",new[]{"france tv","france televisions","france 2","france 3","france 5"}},
+  {"6play 360",new[]{"6play","6 play","six play","m6"}},{"Disney+",new[]{"disney","disney plus"}},{"YouTube",new[]{"you tube","youtube"}},{"TV",new[]{"apple tv plus","application tv","app tv"}},
+  {"Musique",new[]{"apple music","musique"}},{"Réglages",new[]{"reglages","parametres"}},{"Molotov",new[]{"molotov"}},{"Free TV",new[]{"free tv","freebox"}}};
+ static string NormName(string t){
+  t=t.Replace('\u00a0',' ').Replace("•"," ").Replace("+"," plus").ToLowerInvariant().Normalize(System.Text.NormalizationForm.FormD);
+  t=new string(t.Where(ch=>System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch)!=System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
+  return " "+Regex.Replace(t,@"[^a-z0-9]+"," ").Trim()+" ";
+ }
+ static string AppCommand(string q,ref bool paused){
+  if(!askApp.IsMatch(q)||Regex.IsMatch(q,@"lampe|lumi[èe]re|n[ée]on|volet|chauffage|aspirateur|f[ée]lix|pause|minuteur|alarme|r[ée]veil",RegexOptions.IgnoreCase))return null;
+  // a question about an app or a channel ("qu'est-ce qui passe sur Arte ?") never opens it
+  if(askGuide.IsMatch(q)||Regex.IsMatch(q,@"^\W*(qu|quoi|quel|quand|est-ce|combien|pourquoi|comment|y a-t-il|il y a)\b|\?\s*$",RegexOptions.IgnoreCase)&&!Regex.IsMatch(q,@"\b(peux|pourrais|veux)[- ]tu\b|tu (peux|pourrais)\b",RegexOptions.IgnoreCase))return null;
+  List<string> apps=new List<string>();
+  try{string js=HaGet("/api/states/"+atvEntity);if(js!=null)using(var d=JsonDocument.Parse(js))if(d.RootElement.GetProperty("attributes").TryGetProperty("source_list",out var sl))foreach(var a in sl.EnumerateArray())apps.Add(a.GetString());}catch{}
+  if(apps.Count==0)return null;
+  string nq=NormName(q),best=null;int bestLen=0;
+  foreach(var app in apps){
+   var names=new List<string>();if(app!="TV")names.Add(app);if(appAliases.TryGetValue(app,out var al))names.AddRange(al);
+   foreach(var n in names){string nn=NormName(n);if(nn.Trim().Length>1&&nq.Contains(nn)&&nn.Length>bestLen){best=app;bestLen=nn.Length;}}
+  }
+  if(best==null)return null;
+  pendingRemap.Enqueue("atv:"+best);paused=false;assistBy="apple tv";
+  Tlog("assist app "+best);
+  return best.Replace('\u00a0',' ')+" s’ouvre sur l’Apple TV.";
+ }
+ // Play and pause go straight to the Apple TV, without any agent: "lecture", "remets la vidéo", "pause", "stop"…
+ // (paused is cleared for a pause, so the end of the listening does not resume it).
+ static readonly Regex mediaPlay=new Regex(@"\b(lecture|play|reprends?|continue)\b|\b(relance|remets?|red[ée]marre)\b.{0,12}\b(lecture|vid[ée]o|film|s[ée]rie|t[ée]l[ée]|tv|youtube)\b",RegexOptions.IgnoreCase),
+  mediaPause=new Regex(@"\b(pause|stop)\b|\barr[eê]te\w*\b.{0,12}\b(lecture|vid[ée]o|film|s[ée]rie|t[ée]l[ée]|tv|youtube)\b",RegexOptions.IgnoreCase);
+ static string MediaCommand(string heard,ref bool paused){
+  if(heard.Split(' ',StringSplitOptions.RemoveEmptyEntries).Length>8)return null;
+  string act=mediaPause.IsMatch(heard)?"media_pause":mediaPlay.IsMatch(heard)?"media_play":null;if(act==null)return null;
+  HaPost("/api/services/media_player/"+act,"{\"entity_id\":\"media_player.appletv_appletv\"}");
+  paused=false;assistBy="apple tv";Tlog("assist media "+act);
+  return act=="media_play"?"Lecture reprise.":"Mis en pause.";
+ }
+ // Tools tried before any agent, each with its rich card: what is playing, the weather, stock quotes, films.
+ // Anything about the home goes to the agents (Home Assistant, then Qwen with its tools); any other question
+ // goes to Qwen directly, as a plain chat.
+ static volatile AssistModule assistModule;
+ const string macHost="mac.local",macModel="qwen3.6:35b-mlx";
+ static readonly CultureInfo fr=CultureInfo.GetCultureInfo("fr-FR");
+ static readonly Regex
+  askPlaying=new Regex(@"(qu.est.ce qu|c.est quoi|quel(le)?|je regarde quoi|on regarde quoi).{0,40}\b(regard\w*|passe|joue|[ée]cout\w*|vid[ée]o|cha[îi]ne|programme)\b",RegexOptions.IgnoreCase),
+  askWeather=new Regex(@"m[ée]t[ée]o|\bpleu|pluie|neige|parapluie|\bsoleil\b|pr[ée]vision|\btemps\b.{0,20}\b(fait|demain|dehors|ce soir|aujourd)|(fait|fera)[- ]il (chaud|froid|beau)|temp[ée]rature (dehors|ext[ée]rieure|demain|[àa] paris)|\bdehors\b",RegexOptions.IgnoreCase),
+  askMarkets=new Regex(@"\bbourse\b|\bcac\b|nasdaq|\bs&p\b|dow jones|\bactions?\b|\bcours (de|du|d.)|\bbitcoin\b|\bmarch[ée]s?\b|euro.?dollar|\bnvidia\b|\bapple\b.{0,10}\b(cours|action)",RegexOptions.IgnoreCase),
+  askTransit=new Regex(@"\b(m[ée]tro|rer|bus|tram|transilien|train)\b.{0,40}\b(prochain|passe|arrive|horaire|quand|dans combien)|\b(prochain|prochains)\b.{0,12}\b(m[ée]tro|rer|bus|tram|train|transilien)",RegexOptions.IgnoreCase),
+  askFilms=new Regex(@"\bfilms?\b|\bs[ée]ries?\b|cin[ée]ma|\bacteur|\bactrice|r[ée]alisateur|quoi regarder|regarder ce soir|\bnetflix\b|\bdocumentaire",RegexOptions.IgnoreCase),
+  askHome=new Regex(@"\blampe|lumi[èe]re|\ballume|[ée]tein[st]?\b|\bvolets?\b|\bstores?\b|\bn[ée]on\b|\bspots?\b|temp[ée]rature (dans|du|de la|de l)|humidit|\bchambre\b|\bsalon\b|\bcuisine\b|salle de bain|toilettes|\bcouloir\b|\bbureau\b|f[ée]lix|aspirat|m[ée]nage|\bsc[èe]ne\b|bonne nuit|chauffage|\bprise\b|ruban|backlight|\btv\b|t[ée]l[ée]",RegexOptions.IgnoreCase);
+ static string AssistTools(string q){
+  try{
+   bool outside=Regex.IsMatch(q,@"dehors|ext[ée]rieur|demain|ce soir|semaine|week|m[ée]t[ée]o|\b[àa] [A-ZÀ-Ý]",RegexOptions.IgnoreCase);
+   string tool=askGuide.IsMatch(q)?"guide":askTransit.IsMatch(q)?"transit":askAgenda.IsMatch(q)?"agenda":askHomeInfo.IsMatch(q)&&!(outside&&Regex.IsMatch(q,@"temp[ée]rature|chaud|froid|degr",RegexOptions.IgnoreCase))?"home":
+    askPlaying.IsMatch(q)?"playing":askWeather.IsMatch(q)&&!Regex.IsMatch(q,@"temp[ée]rature (dans|du|de la|de l)",RegexOptions.IgnoreCase)?"weather":
+    askMarkets.IsMatch(q)?"markets":askNews.IsMatch(q)?"news":askSports.IsMatch(q)&&(Regex.IsMatch(q,@"classement|ligue|league|liga|serie a|bundesliga",RegexOptions.IgnoreCase)||FindTeam(q)!=null)?"sports":
+    askFilms.IsMatch(q)?"films":askWho.IsMatch(q)?"wiki":null;
+   if(tool==null){string fq=FollowUpQuery(q,out string ft);if(fq!=null){Tlog("assist follow-up "+ft+": "+fq);q=fq;tool=ft;}}
+   if(tool==null)return null;
+   var sw=Stopwatch.StartNew();
+   string a=tool=="transit"?ToolTransit(q):tool=="playing"?ToolPlaying():tool=="weather"?ToolWeather(q):tool=="markets"?ToolMarkets(q):tool=="guide"?ToolGuide(q):tool=="agenda"?ToolAgenda(q):
+    tool=="home"?ToolHome(q):tool=="news"?ToolNews(q):tool=="sports"?ToolSports(q):tool=="wiki"?ToolWiki(q):ToolFilms(q);
+   Tlog("assist tool "+tool+" "+(a!=null?"ok":"none")+" "+sw.ElapsedMilliseconds+"ms"+(assistModule!=null?" card="+assistModule.Kind:""));
+   if(a!=null){lastTool=tool;lastToolQ=q;lastToolAt=DateTime.UtcNow;if(tool=="transit"&&assistModule!=null)lastStation=assistModule.Title;}
+   return a;
+  }catch(Exception x){Tlog("assist tool "+x.GetType().Name+" "+x.Message);}
+  return null;
+ }
+ // Next departures at any station (paris-mobilites.fr: station search, then real-time departures). The line asked
+ // for ("métro 6", "RER A", "bus 56") filters them; without a station, Bel-Air.
+ static string ToolTransit(string q){
+  string mode=Regex.IsMatch(q,@"\brer\b",RegexOptions.IgnoreCase)?"rer":Regex.IsMatch(q,@"\bbus\b",RegexOptions.IgnoreCase)?"bus":Regex.IsMatch(q,@"\btram",RegexOptions.IgnoreCase)?"tram":Regex.IsMatch(q,@"\b(train|transilien)\b",RegexOptions.IgnoreCase)?"train":"metro";
+  var lm=Regex.Match(q,@"\b(?:m[ée]tro|ligne|rer|bus|tram|tramway)\s+(?:num[ée]ro\s+)?([0-9]{1,3}[ab]?|[a-e]\b|t\s?[0-9]{1,2}[ab]?)",RegexOptions.IgnoreCase);
+  string line=lm.Success?lm.Groups[1].Value.Replace(" ","").ToUpperInvariant():"";
+  string qs=lm.Success?q.Remove(lm.Index,lm.Length):q;
+  var sm=Regex.Match(qs,@"\b(?:[àa]|au|aux|de|du|depuis|station|gare(?: de)?|arr[eê]t)\s+((?:la |le |l.)?[A-ZÀ-Ýa-zà-ÿ0-9' -]{2,40})\s*[?.!]*$",RegexOptions.IgnoreCase);
+  string station=sm.Success?Regex.Replace(sm.Groups[1].Value.Trim(),@"^(la|le|l.)\s*","",RegexOptions.IgnoreCase):"";
+  station=Regex.Replace(station,@"\b(m[ée]tro|rer|bus|ligne|direction)\b.*$","",RegexOptions.IgnoreCase).Trim();
+  string slug="bel-air-paris",label="Bel-Air";
+  using(var c=WebClient(8)){
+   if(station.Length>=2){
+    try{string js=c.GetStringAsync("https://paris-mobilites.fr/api_map_search.php?q="+Uri.EscapeDataString(station)).GetAwaiter().GetResult();
+     using(var d=JsonDocument.Parse(js)){JsonElement pick=default;bool got=false;
+      foreach(var x in d.RootElement.GetProperty("results").EnumerateArray()){if(Str(x,"cat")!="stop")continue;string lt=Str(x,"ltype").ToLowerInvariant(),sub=Str(x,"sublabel");
+       bool fits=mode=="rer"?sub.Contains("RER"):mode=="bus"?true:mode=="metro"?lt=="metro":true;
+       if(!got||fits&&!(Str(pick,"ltype").ToLowerInvariant()=="metro"&&mode=="metro")){if(fits||!got){pick=x;got=true;}if(fits)break;}}
+      if(got){slug=Str(pick,"slug");label=Str(pick,"label");}else return "Je ne trouve pas la station « "+station+" ».";}}
+    catch(Exception x){Tlog("assist transit search "+x.GetType().Name);return null;}
+   }
+   string nj;try{nj=c.GetStringAsync("https://paris-mobilites.fr/api_map_next.php?slug="+Uri.EscapeDataString(slug)).GetAwaiter().GetResult();}catch(Exception x){Tlog("assist transit next "+x.GetType().Name);return null;}
+   var rows=new List<TransitRow>();
+   using(var d=JsonDocument.Parse(nj)){
+    if(d.RootElement.TryGetProperty("next",out var nx)&&nx.ValueKind==JsonValueKind.Array)foreach(var x in nx.EnumerateArray()){
+     if(x.TryGetProperty("canceled",out var cc)&&cc.ValueKind==JsonValueKind.True)continue;
+     string route=Str(x,"route"),ln=Str(x,"line");
+     bool modeOk=mode=="rer"?route.StartsWith("rer"):mode=="bus"?route.StartsWith("bus")||route.StartsWith("noctilien"):mode=="tram"?route.StartsWith("tram"):mode=="train"?route.StartsWith("train")||route.StartsWith("transilien"):route.StartsWith("metro");
+     if(!modeOk&&!(line!=""&&mode=="metro"))continue;
+     if(line!=""&&!string.Equals(ln,line,StringComparison.OrdinalIgnoreCase)&&!string.Equals(ln.Replace("T",""),line.Replace("T",""),StringComparison.OrdinalIgnoreCase))continue;
+     string dest=Str(x,"destination");int min=x.TryGetProperty("minutes",out var mi)&&mi.ValueKind==JsonValueKind.Number?Math.Max(0,mi.GetInt32()):-1;if(min<0)continue;
+     var row=rows.FirstOrDefault(rw=>rw.Line==Str(x,"lineLabel")&&rw.Destination==dest);
+     if(row==null){if(rows.Count>=5)continue;row=new TransitRow{Line=Str(x,"lineLabel"),Color=Str(x,"color"),TextColor=Str(x,"textColor"),Destination=dest};rows.Add(row);}
+     if(row.Minutes.Count<3)row.Minutes.Add(min);
+    }
+   }
+   assistBy="transports";
+   string what=mode=="rer"?"RER":mode=="bus"?"bus":mode=="tram"?"tram":mode=="train"?"train":"métro";
+   if(rows.Count==0)return "Aucun "+what+(line!=""?" "+line:"")+" annoncé à "+label+" pour le moment.";
+   assistModule=new AssistModule{Kind="transit",Title=label,Transit=rows};
+   var f=rows[0];string w(int m)=>m==0?"à quai":m==1?"dans 1 minute":"dans "+m+" minutes";
+   return "À "+label+", prochain "+f.Line+" vers "+f.Destination+" "+w(f.Minutes[0])+(f.Minutes.Count>1?", puis "+(f.Minutes[1]==0?"à quai":f.Minutes[1]+" min"):"")+".";
+  }
+ }
+ static string ToolPlaying(){
+  string js=HaGet("/api/states/media_player.appletv_appletv");if(js==null)return null;
+  using(var d=JsonDocument.Parse(js)){
+   var r=d.RootElement;string st=Str(r,"state");var a=r.GetProperty("attributes");
+   string app=Str(a,"app_name"),title=Str(a,"media_title"),artist=Str(a,"media_artist"),series=Str(a,"media_series_title");
+   double dur=a.TryGetProperty("media_duration",out var du)&&du.ValueKind==JsonValueKind.Number?du.GetDouble():0,pos=a.TryGetProperty("media_position",out var po)&&po.ValueKind==JsonValueKind.Number?po.GetDouble():0;
+   if(a.TryGetProperty("media_position_updated_at",out var pu)&&st=="playing"&&DateTime.TryParse(pu.GetString(),null,DateTimeStyles.RoundtripKind,out var at))pos+=(DateTime.UtcNow-at.ToUniversalTime()).TotalSeconds;
+   assistBy="apple tv";
+   if(st=="off"||st=="standby"||title==""&&app==""){return "Rien n’est en lecture sur l’Apple TV.";}
+   string who=series!=""?series:artist;
+   assistModule=new AssistModule{Kind="playing",Title=title!=""?title:app,Sub=(who!=""?who+" · ":"")+(app!=""?app:"Apple TV")+(st=="paused"?" · en pause":""),Progress=dur>0?Math.Max(0,Math.Min(1,pos/dur)):-1,
+    Extra=dur>0?Clock(pos)+" / "+Clock(dur):""};
+   return title!=""?"Tu regardes « "+title+" »"+(who!=""?" de "+who:"")+(app!=""?" sur "+app:"")+".":"L’Apple TV est sur "+app+".";
+  }
+ }
+ static string Clock(double sec){var t=TimeSpan.FromSeconds(Math.Max(0,sec));return t.TotalHours>=1?((int)t.TotalHours)+":"+t.Minutes.ToString("00")+":"+t.Seconds.ToString("00"):t.Minutes+":"+t.Seconds.ToString("00");}
+ static string ToolWeather(string q){
+  // a place named after "à / de / pour / sur…" (Whisper capitalises it): geocoded by Open-Meteo; otherwise home
+  string place="",at="";
+  var pm=Regex.Match(q,@"\b(?:[àa]|au|aux|en|sur|pour|de|du|vers)\s+((?:[A-ZÀ-Ý][\wÀ-ÿ'’-]*)(?:[ -](?:[A-ZÀ-Ý][\wÀ-ÿ'’-]*|sur|en|de|la|le|les))*)");
+  for(var mm=pm;mm.Success;mm=mm.NextMatch()){string c=mm.Groups[1].Value.Trim();if(!Regex.IsMatch(c,@"^(Paris|Bel[- ]Air|Ici|Demain|Aujourd)",RegexOptions.IgnoreCase))place=c;}
+  WeatherSummary w=null;
+  if(place!=""){
+   try{using(var c=WebClient(6)){string gj=c.GetStringAsync("https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name="+Uri.EscapeDataString(place)).GetAwaiter().GetResult();
+    using(var d=JsonDocument.Parse(gj)){if(d.RootElement.TryGetProperty("results",out var res)&&res.GetArrayLength()>0){var g=res[0];at=Str(g,"name");string tz=Str(g,"timezone");
+     w=FetchWeatherOpenMeteo(g.GetProperty("latitude").GetDouble(),g.GetProperty("longitude").GetDouble(),tz!=""?tz:"auto");}
+     else return "Je ne trouve pas « "+place+" ».";}}}
+   catch(Exception x){Tlog("assist geocode "+x.GetType().Name);}
+  }
+  if(w==null){w=FetchWeather();at="";}
+  if(w==null||w.Days.Count==0)return null;
+  assistBy="météo";assistModule=new AssistModule{Kind="weather",Weather=w,Title=at!=""?at:"Paris 12e"};
+  string pre=at!=""?"À "+at+", ":"";
+  // The period asked: one day (aujourd'hui, demain, après-demain, a weekday) or several (le week-end, la semaine).
+  DateTime d0=DateTime.TryParse(w.Days[0].Date,out var dd0)?dd0:DateTime.Today;int nd=w.Days.Count;
+  int focus=-1,from=-1,to=-1;string label="";
+  string[] wd={"dimanche","lundi","mardi","mercredi","jeudi","vendredi","samedi"};
+  var wm=Regex.Match(q,@"\b(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b",RegexOptions.IgnoreCase);
+  if(Regex.IsMatch(q,@"apr[eè]s[- ]demain",RegexOptions.IgnoreCase)){focus=2;label="après-demain";}
+  else if(Regex.IsMatch(q,@"\bdemain\b",RegexOptions.IgnoreCase)){focus=1;label="demain";}
+  else if(Regex.IsMatch(q,@"week[- ]?end|weekend",RegexOptions.IgnoreCase)){int sat=(6-(int)d0.DayOfWeek+7)%7;if(d0.DayOfWeek==DayOfWeek.Sunday){from=0;to=0;}else{from=sat;to=sat+1;}label="ce week-end";}
+  else if(Regex.IsMatch(q,@"semaine|prochains jours|7 jours|sept jours|jours qui viennent",RegexOptions.IgnoreCase)){from=0;to=nd-1;label="cette semaine";}
+  else if(wm.Success){focus=(Array.IndexOf(wd,wm.Value.ToLowerInvariant())-(int)d0.DayOfWeek+7)%7;label=wm.Value.ToLowerInvariant();}
+  else if(Regex.IsMatch(q,@"aujourd|journ[ée]e|ce matin|cet apr[eè]s",RegexOptions.IgnoreCase)){focus=0;label="aujourd’hui";}
+  if(focus>=nd){return pre+"je n’ai les prévisions que pour les "+nd+" prochains jours.";}
+  to=Math.Min(to,nd-1);
+  Func<int,string> dayName=i=>i==0?"aujourd’hui":i==1?"demain":(d0.AddDays(i)).ToString("dddd",fr);
+  Func<WeatherDay,string> rainTxt=d=>int.TryParse(d.Rain.TrimEnd('%'),out int rp)&&rp>=30?", pluie "+rp+" %":"";
+  bool rainQ=Regex.IsMatch(q,@"pleu|pluie|parapluie",RegexOptions.IgnoreCase);
+  if(focus>=0){
+   assistModule.Extra="day:"+focus;
+   var d=w.Days[focus];string nm=dayName(focus);if(label!=""&&label!=nm&&focus>1)nm=label;
+   string head=char.ToUpper(nm[0])+nm.Substring(1);if(pre!="")head=pre+nm;
+   if(rainQ){int.TryParse(d.Rain.TrimEnd('%'),out int rp);return head+(rp>=50?" : oui, pluie probable ("+rp+" %).":rp>=25?" : risque de pluie modéré ("+rp+" %).":" : pas de pluie prévue"+(d.Rain!=""?" ("+d.Rain.Replace("%"," %")+")":"")+".");}
+   return head+" : "+d.Condition.ToLower(fr)+", de "+d.Low+" à "+d.High+rainTxt(d)+"."+(focus==0?" Actuellement "+w.Temperature+".":"");
+  }
+  if(from>=0){
+   assistModule.Extra="span:"+from+"-"+to;assistModule.Sub=label;
+   var range=Enumerable.Range(from,to-from+1).ToList();
+   string head=pre!=""?pre+label:char.ToUpper(label[0])+label.Substring(1);
+   if(range.Count<=2)return head+" : "+string.Join(" ; ",range.Select(i=>dayName(i)+" "+w.Days[i].Condition.ToLower(fr)+", "+w.Days[i].Low+" à "+w.Days[i].High+rainTxt(w.Days[i])))+".";
+   var wet=range.Where(i=>int.TryParse(w.Days[i].Rain.TrimEnd('%'),out int rp)&&rp>=50).Select(dayName).ToList();
+   int lo=range.Min(i=>int.TryParse(w.Days[i].Low.TrimEnd('°'),out int v)?v:99),hi=range.Max(i=>int.TryParse(w.Days[i].High.TrimEnd('°'),out int v)?v:-99);
+   return head+" : entre "+lo+"° et "+hi+"°. "+(wet.Count==0?"Pas de jour vraiment pluvieux.":"Pluie probable "+string.Join(", ",wet)+".");
+  }
+  bool tonight=Regex.IsMatch(q,@"ce soir|cette nuit",RegexOptions.IgnoreCase);
+  if(rainQ){
+   var wet=w.Hours.Take(12).FirstOrDefault(h=>int.TryParse(h.Precipitation.TrimEnd('%'),out int p)&&p>=40);
+   return pre+(wet!=null?"oui, de la pluie est probable vers "+wet.Time.Replace(":00","h")+" ("+wet.Precipitation+").":"pas de pluie prévue dans les prochaines heures.");
+  }
+  if(tonight){var h=w.Hours.FirstOrDefault(x=>x.Time.StartsWith("21"))??w.Hours.LastOrDefault();if(h!=null)return pre+"ce soir : "+h.Temperature+", "+WeatherDescription(h.Code).ToLower(fr)+".";}
+  return pre+(pre!=""?"actuellement ":"Actuellement ")+w.Temperature+", "+w.Condition.ToLower(fr)+". Aujourd’hui entre "+w.Days[0].Low+" et "+w.Days[0].High+".";
+ }
+ static readonly string[][] knownTickers={
+  new[]{"cac","^FCHI","CAC 40"},new[]{"euro stoxx","^STOXX50E","Euro Stoxx 50"},new[]{"s&p","^GSPC","S&P 500"},new[]{"nasdaq","^NDX","Nasdaq 100"},new[]{"dow jones","^DJI","Dow Jones"},
+  new[]{"bitcoin","BTC-EUR","Bitcoin"},new[]{"ethereum","ETH-EUR","Ethereum"},new[]{"euro dollar","EURUSD=X","EUR/USD"},new[]{"euro-dollar","EURUSD=X","EUR/USD"},new[]{"l'or","GC=F","Or · once"},
+  new[]{"nvidia","NVDA","NVIDIA"},new[]{"apple","AAPL","Apple"},new[]{"google","GOOGL","Alphabet"},new[]{"alphabet","GOOGL","Alphabet"},new[]{"amd","AMD","AMD"},new[]{"micron","MU","Micron"},
+  new[]{"tesla","TSLA","Tesla"},new[]{"microsoft","MSFT","Microsoft"},new[]{"amazon","AMZN","Amazon"},new[]{"meta","META","Meta"},new[]{"lvmh","MC.PA","LVMH"},new[]{"airbus","AIR.PA","Airbus"},
+  new[]{"total","TTE.PA","TotalEnergies"},new[]{"bnp","BNP.PA","BNP Paribas"},new[]{"hermès","RMS.PA","Hermès"},new[]{"hermes","RMS.PA","Hermès"},new[]{"l'oréal","OR.PA","L’Oréal"},new[]{"sanofi","SAN.PA","Sanofi"},new[]{"sandisk","SNDK","SanDisk"}};
+ static string ToolMarkets(string q){
+  string low=q.ToLowerInvariant();var picks=knownTickers.Where(t=>low.Contains(t[0])).GroupBy(t=>t[1]).Select(g=>g.First()).Take(4).ToList();
+  if(picks.Count==0){
+   var m=Regex.Match(q,@"(?:action|cours|bourse)\s+(?:de\s+|du\s+|d.|des\s+)?([A-Za-zÀ-ÿ0-9 .&-]{2,30})",RegexOptions.IgnoreCase);
+   string name=m.Success?m.Groups[1].Value.Trim().TrimEnd('?','.',' '):"";
+   if(name!=""&&!Regex.IsMatch(name,@"^(aujourd|en ce moment|maintenant|la bourse|les march)",RegexOptions.IgnoreCase)){var hit=YahooSearch(name);if(hit!=null)picks.Add(hit);}
+  }
+  if(picks.Count==0)picks=knownTickers.Where(t=>t[1]=="^FCHI"||t[1]=="^STOXX50E"||t[1]=="^GSPC"||t[1]=="^NDX").GroupBy(t=>t[1]).Select(g=>g.First()).ToList();
+  var tasks=picks.Select(t=>Task.Run(()=>FetchQuote(t[1],t[2]))).ToArray();Task.WaitAll(tasks,9000);
+  var quotes=tasks.Where(t=>t.IsCompleted&&t.Result!=null).Select(t=>t.Result).ToList();if(quotes.Count==0)return null;
+  assistBy="bourse";assistModule=new AssistModule{Kind="markets",Quotes=quotes};
+  var a=quotes[0];double pct=BPct(a);
+  string first=a.Name+" : "+Price(a)+", "+(pct>=0?"+":"")+pct.ToString("0.0#",fr)+" % sur la séance.";
+  return quotes.Count==1?first:first+(quotes.Count>1?" "+string.Join(", ",quotes.Skip(1).Select(x=>x.Name+" "+(BPct(x)>=0?"+":"")+BPct(x).ToString("0.0",fr)+" %"))+".":"");
+ }
+ static string Price(MarketQuote q){string cur=q.Currency=="EUR"?" €":q.Currency=="USD"?" $":"";if(q.Symbol.StartsWith("^"))cur=" pts";if(q.Symbol.EndsWith("=X"))cur="";return q.Price.ToString(q.Price>=1000?"#,##0":q.Price>=10?"#,##0.00":"0.0000",fr)+cur;}
+ static string[] YahooSearch(string name){
+  try{using(var c=WebClient(6)){string js=c.GetStringAsync("https://query2.finance.yahoo.com/v1/finance/search?q="+Uri.EscapeDataString(name)+"&quotesCount=3&newsCount=0").GetAwaiter().GetResult();
+   using(var d=JsonDocument.Parse(js))foreach(var x in d.RootElement.GetProperty("quotes").EnumerateArray()){string sym=Str(x,"symbol");if(sym=="")continue;string nm=Str(x,"shortname");return new[]{name,sym,nm!=""?nm:sym};}}}
+  catch(Exception x){Tlog("assist yahoo search "+x.GetType().Name);}
+  return null;
+ }
+ static MarketQuote FetchQuote(string sym,string name){
+  try{using(var c=WebClient(8)){
+   string js=c.GetStringAsync("https://query1.finance.yahoo.com/v8/finance/chart/"+Uri.EscapeDataString(sym)+"?range=1d&interval=15m").GetAwaiter().GetResult();
+   using(var d=JsonDocument.Parse(js)){var res=d.RootElement.GetProperty("chart").GetProperty("result")[0];var meta=res.GetProperty("meta");
+    var q=new MarketQuote{Symbol=sym,Name=name,Price=meta.GetProperty("regularMarketPrice").GetDouble(),Currency=Str(meta,"currency")};
+    if(meta.TryGetProperty("chartPreviousClose",out var pv)&&pv.ValueKind==JsonValueKind.Number)q.Previous=pv.GetDouble();
+    try{foreach(var v in res.GetProperty("indicators").GetProperty("quote")[0].GetProperty("close").EnumerateArray())if(v.ValueKind==JsonValueKind.Number)q.Points.Add(v.GetDouble());}catch{}
+    return q;}}}
+  catch(Exception x){Tlog("assist quote "+sym+" "+x.GetType().Name);return null;}
+ }
+ // Films: Qwen names the titles (and writes the sentence); posters, years and directors come from English Wikipedia
+ // for films and from the iTunes catalogue for series (each the other's fallback).
+ static string ToolFilms(string q){
+  string sys="Tu es un expert cinéma et séries. Nous sommes le "+DateTime.Now.ToString("d MMMM yyyy",fr)+". Réponds en JSON uniquement : "+
+   "{\"reponse\": \"une ou deux phrases en français, sans markdown\", \"titres\": [{\"titre\": \"titre original ou français\", \"annee\": 2020, \"type\": \"film\" ou \"serie\"}]} "+
+   "avec 1 à 3 titres pertinents (ceux dont parle la question, ou tes suggestions).";
+  string js=OllamaChat(new[]{new[]{"system",sys},new[]{"user",q}},true,300);if(js==null)return null;
+  string answer;var films=new List<FilmCard>();var wanted=new List<Tuple<string,string,string>>();
+  using(var d=JsonDocument.Parse(js)){var r=d.RootElement;answer=Str(r,"reponse");
+   if(r.TryGetProperty("titres",out var ts)&&ts.ValueKind==JsonValueKind.Array)foreach(var t in ts.EnumerateArray().Take(3)){
+    string y=t.TryGetProperty("annee",out var an)?(an.ValueKind==JsonValueKind.Number?an.GetInt32().ToString():an.GetString()??""):"";
+    wanted.Add(Tuple.Create(Str(t,"titre"),y,Str(t,"type")));}}
+  var tasks=wanted.Where(w=>w.Item1!="").Select(w=>Task.Run(()=>FilmLookup(w.Item1,w.Item2,w.Item3=="serie"))).ToArray();Task.WaitAll(tasks,8000);
+  foreach(var t in tasks)if(t.IsCompleted&&t.Result!=null)films.Add(t.Result);
+  assistBy=macModel;assistWeb=false;
+  if(films.Count>0)assistModule=new AssistModule{Kind="films",Films=films};
+  return answer!=""?answer:null;
+ }
+ static FilmCard FilmLookup(string title,string year,bool series){
+  var card=series?ITunesFilm(title,year,true):WikiFilm(title,year,false);
+  if(card.Poster=="")card=Merge(card,series?WikiFilm(title,year,true):ITunesFilm(title,year,false));
+  return card;
+ }
+ static FilmCard Merge(FilmCard a,FilmCard b){if(a.Poster==""&&b.Poster!="")a.Poster=b.Poster;if(a.Year=="")a.Year=b.Year;if(a.Genre=="")a.Genre=b.Genre;return a;}
+ static FilmCard WikiFilm(string title,string year,bool series){
+  var card=new FilmCard{Title=title,Year=year};
+  try{using(var c=WebClient(6)){
+   string sq=title+(series?" TV series":" "+year+" film");
+   using(var d=JsonDocument.Parse(c.GetStringAsync("https://en.wikipedia.org/w/rest.php/v1/search/page?q="+Uri.EscapeDataString(sq)+"&limit=1").GetAwaiter().GetResult())){
+    var pages=d.RootElement.GetProperty("pages");if(pages.GetArrayLength()==0)return card;string key=Str(pages[0],"key");
+    using(var sm=JsonDocument.Parse(c.GetStringAsync("https://en.wikipedia.org/api/rest_v1/page/summary/"+Uri.EscapeDataString(key)).GetAwaiter().GetResult())){
+     var root=sm.RootElement;string desc=Str(root,"description");
+     if(!Regex.IsMatch(desc,@"film|series|television|miniseries",RegexOptions.IgnoreCase))return card;
+     var y=Regex.Match(desc,@"\b(19|20)\d{2}\b");if(y.Success)card.Year=y.Value;
+     var by=Regex.Match(desc,@"\bby (.+)$");if(by.Success)card.Genre=by.Groups[1].Value;
+     if(root.TryGetProperty("thumbnail",out var th))card.Poster=Str(th,"source");
+    }}}}
+  catch(Exception x){Tlog("assist wiki "+x.GetType().Name);}
+  return card;
+ }
+ static FilmCard ITunesFilm(string title,string year,bool series){
+  var card=new FilmCard{Title=title,Year=year};
+  try{using(var c=WebClient(6)){
+   string url="https://itunes.apple.com/search?term="+Uri.EscapeDataString(title)+"&country=fr&lang=fr_fr&limit=5&media="+(series?"tvShow&entity=tvSeason":"movie&entity=movie");
+   using(var d=JsonDocument.Parse(c.GetStringAsync(url).GetAwaiter().GetResult())){
+    JsonElement best=default;bool found=false;
+    foreach(var x in d.RootElement.GetProperty("results").EnumerateArray()){if(!found){best=x;found=true;}if(year!=""&&Str(x,"releaseDate").StartsWith(year)){best=x;break;}}
+    if(found){string nm=Str(best,series?"collectionName":"trackName");if(nm!="")card.Title=Regex.Replace(nm,@",? ?(Saison|Season) \d+.*$","");
+     string rd=Str(best,"releaseDate");if(rd.Length>=4)card.Year=rd.Substring(0,4);card.Genre=Str(best,"primaryGenreName");
+     string art=Str(best,"artworkUrl100");if(art!="")card.Poster=Regex.Replace(art,@"\d+x\d+bb",series?"400x400bb":"400x600bb");}
+   }}}
+  catch(Exception x){Tlog("assist itunes "+x.GetType().Name);}
+  return card;
+ }
+ // Qwen on the Mac, straight through Ollama: plain questions, and the film titles above. Follow-ups within 3 minutes
+ // keep the last exchanges.
+ static string ChatDirect(string q){
+  var msgs=new List<string[]>{new[]{"system","Tu es l’assistant IA de la télévision du salon, dans un appartement à Paris. Nous sommes le "+DateTime.Now.ToString("dddd d MMMM yyyy, HH:mm",fr)+
+   ". Réponds en français, de façon naturelle et précise, comme un assistant de chat : en général 1 à 4 phrases, plus si la question le demande. Pas de markdown, pas de listes à puces, pas d’emoji."}};
+  string notes=NotesForPrompt();if(notes!=null)msgs.Add(new[]{"system",notes});
+  string web=null;
+  if(NeedsWeb(q)){assistUi.Enqueue(new[]{assistHeardTop,"Je cherche sur le web…","2",runGen});web=WebContext(q);}
+  if(web!=null)msgs.Add(new[]{"system","Voici une recherche web faite à l’instant pour cette question. Ces informations sont plus récentes que tes connaissances : appuie-toi dessus en priorité pour les faits (noms, dates, chiffres, résultats) et ignore ce qui n’a pas de rapport. Si elles ne répondent pas, dis ce que tu sais en précisant que ce n’est peut-être pas à jour. Ne cite pas les sites.\n\n"+web});
+  // the conversation so far, tools' answers included, so follow-ups ("et pourquoi ?") make sense
+  foreach(var h in Recent().Skip(Math.Max(0,Recent().Count-6))){msgs.Add(new[]{"user",h[0]});msgs.Add(new[]{"assistant",h[1]});}
+  msgs.Add(new[]{"user",q});
+  assistWeb=web!=null;
+  string a=OllamaStream(msgs.ToArray(),500,p=>{assistBy=macModel;assistUi.Enqueue(new[]{assistHeardTop,p.Trim()+" …","3",runGen});});
+  if(string.IsNullOrWhiteSpace(a))return null;
+  a=a.Trim();
+  assistBy=macModel;
+  return a;
+ }
+ // Web search for questions of fact (DuckDuckGo's HTML page, no key): the first results' titles and snippets.
+ static bool assistWeb;
+
+ // The answer as it is written, shown on the card every ~0.4 s: the first words appear within a second.
+ static string OllamaStream(string[][] msgs,int max,Action<string> partial){
+  var sw=Stopwatch.StartNew();long first=-1;
+  try{using(var c=WebClient(40)){
+   var body=new Dictionary<string,object>{{"model",macModel},{"stream",true},{"think",false},{"keep_alive",-1},
+    {"messages",msgs.Select(m=>new Dictionary<string,string>{{"role",m[0]},{"content",m[1]}}).ToArray()},{"options",new Dictionary<string,object>{{"num_predict",max},{"temperature",0.5}}}};
+   var req=new HttpRequestMessage(HttpMethod.Post,"http://"+macHost+":11434/api/chat"){Content=new StringContent(JsonSerializer.Serialize(body),System.Text.Encoding.UTF8,"application/json")};
+   using(var resp=c.SendAsync(req,HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult()){
+    if(!resp.IsSuccessStatusCode){Tlog("assist ollama "+(int)resp.StatusCode+" "+sw.ElapsedMilliseconds+"ms");return null;}
+    using(var rd=new StreamReader(resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult())){
+     var sb=new System.Text.StringBuilder();long shown=0;string line;
+     while((line=rd.ReadLine())!=null){
+      if(line.Trim()=="")continue;bool done=false;
+      using(var d=JsonDocument.Parse(line)){if(d.RootElement.TryGetProperty("message",out var m)&&m.TryGetProperty("content",out var ct))sb.Append(ct.GetString());done=d.RootElement.TryGetProperty("done",out var dn)&&dn.GetBoolean();}
+      if(first<0&&sb.Length>0)first=sw.ElapsedMilliseconds;
+      if(Cancelled())return null;
+      if(done)break;
+      if(sb.Length>0&&sw.ElapsedMilliseconds-shown>400){shown=sw.ElapsedMilliseconds;partial(sb.ToString());}
+     }
+     Tlog("assist ollama stream first="+first+"ms total="+sw.ElapsedMilliseconds+"ms");
+     return sb.ToString();}}}}
+  catch(Exception x){if(x is TaskCanceledException)ollamaTimedOut=true;Tlog("assist ollama stream "+x.GetType().Name+" "+sw.ElapsedMilliseconds+"ms");return null;}
+ }
+ static string OllamaChat(string[][] msgs,bool json,int max){
+  var sw=Stopwatch.StartNew();
+  try{using(var c=WebClient(25)){
+   var body=new Dictionary<string,object>{{"model",macModel},{"stream",false},{"think",false},{"keep_alive",-1},
+    {"messages",msgs.Select(m=>new Dictionary<string,string>{{"role",m[0]},{"content",m[1]}}).ToArray()},{"options",new Dictionary<string,object>{{"num_predict",max},{"temperature",0.5}}}};
+   if(json)body["format"]="json";
+   var resp=c.PostAsync("http://"+macHost+":11434/api/chat",new StringContent(JsonSerializer.Serialize(body),System.Text.Encoding.UTF8,"application/json")).GetAwaiter().GetResult();
+   string js=resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();Tlog("assist ollama "+(int)resp.StatusCode+" "+sw.ElapsedMilliseconds+"ms");
+   if(!resp.IsSuccessStatusCode)return null;
+   using(var d=JsonDocument.Parse(js))return d.RootElement.GetProperty("message").GetProperty("content").GetString();}}
+  catch(Exception x){if(x is TaskCanceledException)ollamaTimedOut=true;Tlog("assist ollama "+x.GetType().Name+" "+sw.ElapsedMilliseconds+"ms");return null;}
+ }
+ // The answer as text. Home Assistant's own agent goes first: commands it knows ("allume le salon", "quelle heure est-il")
+ // run locally, at once and for free. Anything else goes to the Groq agent, whose free tier allows few tokens a minute:
+ // follow-ups within 3 minutes keep its conversation, and a request too large for the tier is sent again without it.
+ static volatile string runGen="",assistHeardTop="";static volatile bool ollamaTimedOut;
+ static bool Cancelled(){return runGen!=assistGen.ToString();}
  static string Converse(string text){
+  ollamaTimedOut=false;lastTool=""; // the conversation moved on from the last tool
+  string local=AskAgent(text,"conversation.home_assistant","",out string ltype,out _);
+  if(ltype!="error"&&local!=""){assistBy="conversation.home_assistant";return local;}
   if((DateTime.UtcNow-assistConvAt).TotalMinutes>3)assistConv="";
-  var q=new Dictionary<string,string>{{"text",text},{"language","fr"},{"agent_id",assistAgent}};if(assistConv!="")q["conversation_id"]=assistConv;
-  var sw=Stopwatch.StartNew();string js=HaPostJson("/api/conversation/process",JsonSerializer.Serialize(q));Tlog("assist agent "+(js!=null)+" "+sw.ElapsedMilliseconds+"ms");
-  if(js==null)return "";
-  using(var d=JsonDocument.Parse(js)){var r=d.RootElement;assistConv=Str(r,"conversation_id");assistConvAt=DateTime.UtcNow;
-   var resp=r.GetProperty("response");string speech="";
-   try{speech=resp.GetProperty("speech").GetProperty("plain").GetProperty("speech").GetString()??"";}catch{}
-   if(Str(resp,"response_type")=="error"&&speech.IndexOf("rate limit",StringComparison.OrdinalIgnoreCase)>=0)return "Trop de demandes d’un coup : réessaie dans une minute.";
-   return speech;}
+  if(macUp&&!askHome.IsMatch(text)){string c=ChatDirect(text);if(c!=null)return c;}
+  if(Cancelled())return "";
+  if(macUp&&!ollamaTimedOut){assistBy=macAgent;string m=AskAgent(text,macAgent,assistConvBy==macAgent?assistConv:"",out string mtype,out string mconv);
+   if(mtype!="error"&&m!=""){assistConv=mconv;assistConvBy=macAgent;assistConvAt=DateTime.UtcNow;return m;}}
+  if(Cancelled())return "";
+  assistBy="";
+  return macUp?"Le Mac n’a pas répondu à temps, réessaie.":"Le Mac est en veille : l’assistant local n’est pas disponible.";
+ }
+ static string SttLabel(){return assistSttBy=="typed"?"texte":assistSttBy==macStt?"Whisper (Mac)":assistSttBy==assistStt?"Groq (Whisper)":"…";}
+ static string AgentLabel(string a){if(moreLabels.TryGetValue(a,out var ml))return ml;return a=="conversation.home_assistant"?"Home Assistant (local)":a=="apple tv"?"Apple TV":a=="météo"?"Open-Meteo":a=="bourse"?"Yahoo Finance":a=="transports"?"Paris Mobilités":a==macModel?"Qwen 3.6 35B (Mac)"+(assistWeb?" + web"+(assistWebSources!=""?" ("+assistWebSources+")":""):""):a==macAgent?"Qwen 3.6 35B (Mac, outils maison)":a.Contains("groq")?"Groq":a.Contains("openrouter")?"OpenRouter":a.Contains("google")||a.Contains("gemini")?"Gemini":a;}
+ static string AskAgent(string text,string agent,string conv,out string type,out string convOut){
+  type="error";convOut="";
+  var q=new Dictionary<string,string>{{"text",text},{"language","fr"},{"agent_id",agent}};if(conv!="")q["conversation_id"]=conv;
+  var sw=Stopwatch.StartNew();string js=null;LoadHaConfig();
+  foreach(var b in haUrls){try{using(var resp=HaClientLong().PostAsync(b+"/api/conversation/process",new StringContent(JsonSerializer.Serialize(q),System.Text.Encoding.UTF8,"application/json")).GetAwaiter().GetResult()){if(resp.IsSuccessStatusCode){js=resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();break;}}}catch(TaskCanceledException){break;}catch{}}
+  if(js==null){Tlog("assist "+agent+" no answer "+sw.ElapsedMilliseconds+"ms");return "";}
+  using(var d=JsonDocument.Parse(js)){var r=d.RootElement;convOut=Str(r,"conversation_id");var resp=r.GetProperty("response");type=Str(resp,"response_type");
+   string speech="";try{speech=resp.GetProperty("speech").GetProperty("plain").GetProperty("speech").GetString()??"";}catch{}
+   Tlog("assist "+agent+" "+type+" "+sw.ElapsedMilliseconds+"ms"+(type=="error"?" "+speech:""));return speech;}
  }
 // Icons drawn for the banners (white on the coloured tile), written once to the helper's own data folder.
  static readonly Dictionary<string,string> bannerIcons=new Dictionary<string,string>{
@@ -239,6 +837,9 @@ public sealed class QuickLaunch : NUIApplication {
   {"metro","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='26' fill='none' stroke='#fff' stroke-width='5'/><path d='M20 44V20l12 16 12-16v24' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/></svg>"},
   {"bourse","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M8 46l16-16 10 10 20-22' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/><path d='M42 18h12v12' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/></svg>"},
   {"micro","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect x='23' y='8' width='18' height='32' rx='9' fill='#fff'/><path d='M14 30a18 18 0 0 0 36 0M32 48v9M22 57h20' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round'/></svg>"},
+  {"soleil","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='12' fill='white'/><g stroke='white' stroke-width='5' stroke-linecap='round'><path d='M32 6v8M32 50v8M6 32h8M50 32h8M13.6 13.6l5.7 5.7M44.7 44.7l5.7 5.7M13.6 50.4l5.7-5.7M44.7 19.3l5.7-5.7'/></g></svg>"},
+  {"nuage","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M18 48a12 12 0 0 1-1-24 16 16 0 0 1 30.5 4A10 10 0 0 1 46 48z' fill='white'/></svg>"},
+  {"neige","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><g stroke='white' stroke-width='5' stroke-linecap='round'><path d='M32 8v48M11 20l42 24M11 44l42-24'/></g></svg>"},
   {"alerte","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M32 8l26 46H6z' fill='none' stroke='#fff' stroke-width='5' stroke-linejoin='round'/><rect x='29' y='24' width='6' height='16' rx='3' fill='#fff'/><circle cx='32' cy='47' r='3.5' fill='#fff'/></svg>"},
  };
  static readonly Dictionary<string,string> iconTint=new Dictionary<string,string>{{"info","#5B7CFA"},{"pluie","#2F80ED"},{"felix","#27AE60"},{"plex","#E5A00D"},{"maison","#8E5CF7"},{"velo","#16A085"},{"alerte","#E74C3C"},{"metro","#C9A227"},{"bourse","#2D9CDB"}};
@@ -267,7 +868,7 @@ public sealed class QuickLaunch : NUIApplication {
   if(watchTimer!=null)return;
   if(!watchHeld){watchHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
   watchTimer=new Tizen.NUI.Timer(300000);watchTimer.Tick+=(o,e)=>{RunCheck();return true;};watchTimer.Start();
-  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a))ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);NextToast();return true;};pumpTimer.Start();
+  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a))ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);if(pendingAsk.TryDequeue(out var ask))AskText(ask);while(pendingRemap.TryDequeue(out var rm))RunRemap(rm);try{CheckTimers();}catch(Exception tx){Tlog("timers "+tx.GetType().Name);}NextToast();return true;};pumpTimer.Start();
   RunCheck();StartPush();Tlog("watch on");
  }
  void StopWatch(){
@@ -283,6 +884,7 @@ public sealed class QuickLaunch : NUIApplication {
      WithHaSocket<string>((ws,ct)=>{
       WsSend(ws,"{\"id\":1,\"type\":\"subscribe_events\",\"event_type\":\"belair_notify\"}",ct);
       WsSend(ws,"{\"id\":3,\"type\":\"subscribe_events\",\"event_type\":\"belair_close\"}",ct);
+      WsSend(ws,"{\"id\":5,\"type\":\"subscribe_events\",\"event_type\":\"belair_ask\"}",ct);
       WsSend(ws,"{\"id\":4,\"type\":\"subscribe_trigger\",\"trigger\":{\"platform\":\"state\",\"entity_id\":\"media_player.appletv_appletv\"}}",ct);
       WsSend(ws,"{\"id\":2,\"type\":\"subscribe_trigger\",\"trigger\":{\"platform\":\"state\",\"entity_id\":\"vacuum.felix\"}}",ct);
       Tlog("push connected");
@@ -292,6 +894,7 @@ public sealed class QuickLaunch : NUIApplication {
         var r=doc.RootElement;if(Str(r,"type")!="event")continue;var ev=r.GetProperty("event");
         int sid=r.GetProperty("id").GetInt32();
         if(sid==3){closeRequested=true;Tlog("close requested");continue;}
+        if(sid==5){string t=Str(ev.GetProperty("data"),"text");if(t!=""){pendingAsk.Enqueue(t);Tlog("ask "+t);}continue;}
         // The Apple TV remote's centre click toggles play/pause: with a banner up, take it as "close" and put playback back as it was.
         if(sid==4){if(!bannerVisible||DateTime.UtcNow<ignoreAtvUntil)continue;var tr=ev.GetProperty("variables").GetProperty("trigger");string f=Str(tr.GetProperty("from_state"),"state"),t=Str(tr.GetProperty("to_state"),"state");
          if(f=="playing"&&t=="paused"||f=="paused"&&t=="playing"){bannerVisible=false;ignoreAtvUntil=DateTime.UtcNow.AddSeconds(5);closeRequested=true;Tlog("close by Apple TV click "+f+">"+t);string want=f;
@@ -1445,9 +2048,29 @@ public sealed class QuickLaunch : NUIApplication {
    try{File.WriteAllText("/tmp/belair-remap.txt",DateTime.Now.ToString("o")+"\nrules="+remap.Count+"\ngrabbed="+string.Join(",",grabbed)+"\n");}catch{}
   }catch(Exception x){Tlog("remap fail "+x.GetType().Name+" "+x.Message);}
  }
+ // The assistant's key works both ways: held, it listens until released (like a walkie-talkie);
+ // tapped, it listens until a pause in speech. Repeats sent while it is held are ignored.
+ static readonly Stopwatch lastAssistPress=new Stopwatch();static long lastAssistHeld;static bool assistKeyHeld;static long assistKeyLast;static readonly Stopwatch assistKeyClock=new Stopwatch();
  void OnRemapKey(object o,Window.KeyEventArgs e){
-  if(e.Key==null||e.Key.State!=Key.StateType.Down)return;
+  if(e.Key==null)return;
+  if(e.Key.State==Key.StateType.Up){
+   if(assistKeyHeld&&remap.TryGetValue(e.Key.KeyPressedName,out var ua)&&ua=="assist"){
+    assistKeyHeld=false;long held=assistKeyClock.ElapsedMilliseconds;lastAssistHeld=held;Tlog("assist key up "+held+"ms");
+    if(held>450&&assistStage==1){assistStop=true;Tlog("assist released after "+held+"ms");}
+   }
+   return;
+  }
+  if(e.Key.State!=Key.StateType.Down)return;
   string k=e.Key.KeyPressedName,act;
+  if(remap.TryGetValue(k,out var da)&&da=="assist"){
+   long since=assistKeyHeld?assistKeyClock.ElapsedMilliseconds-assistKeyLast:long.MaxValue;
+   if(since<300){assistKeyLast=assistKeyClock.ElapsedMilliseconds;return;} // auto-repeat while held
+   // Bluetooth delivers the two taps of a double press up to ~1.2 s apart; a press right after a hold is not one.
+   long gap=lastAssistPress.IsRunning?lastAssistPress.ElapsedMilliseconds:long.MaxValue;
+   bool twice=gap<1400&&lastAssistHeld<=450;lastAssistPress.Restart();lastAssistHeld=0;
+   Tlog("assist key down gap="+(gap==long.MaxValue?-1:gap)+"ms"+(twice?" double":""));
+   if(twice){CancelAssist();assistKeyHeld=false;return;}
+   assistKeyHeld=true;assistKeyClock.Restart();assistKeyLast=0;}
   if(k=="XF86Home"){Tlog("home key -> BelAir OS");if(panelWin!=null)ClosePanel();LaunchApp("com.samsung.tv.bixby-promotion");return;}
   if(!remap.TryGetValue(k,out act))return;
   Tlog("remap "+k+" -> "+act);RunRemap(act);
@@ -1459,6 +2082,12 @@ public sealed class QuickLaunch : NUIApplication {
    if(act=="home"){LaunchApp("com.samsung.tv.bixby-promotion");return;}
    if(act=="backlight"){ToggleBacklight();return;}
    if(act=="assist"){self?.Assist();return;}
+   if(act.StartsWith("vol:")){int v=int.Parse(act.Substring(4));int rc=sound_manager_set_master_volume(v);Tlog("assist volume "+v+" rc="+rc);return;}
+   if(act.StartsWith("atvurl:")){
+    string url=act.Substring(7);int r0=connect_source(13);if(r0>=0)LaunchApp("org.tizen.tv-viewer");
+    Task.Run(()=>{HaPost("/api/services/media_player/turn_on","{\"entity_id\":\""+atvEntity+"\"}");
+     bool ok=HaPost("/api/services/media_player/play_media","{\"entity_id\":\""+atvEntity+"\",\"media_content_type\":\"url\",\"media_content_id\":"+JsonSerializer.Serialize(url)+"}");Tlog("assist open url "+ok);});
+    return;}
    if(act.StartsWith("app:")){LaunchApp(act.Substring(4));return;}
    if(act.StartsWith("src:")){int r=connect_source(int.Parse(act.Substring(4)));Tlog("remap source rc="+r);if(r>=0)LaunchApp("org.tizen.tv-viewer");return;}
    if(act.StartsWith("atv:")){
@@ -1834,6 +2463,18 @@ public sealed class QuickLaunch : NUIApplication {
    haUrls=list.ToArray();haToken=r.GetProperty("token").GetString();
   }}catch{haUrls=new string[0];haToken="";}
  }
+ // The agents may need longer than any other request (a model re-reading the whole home after a change): 50 s.
+ static HttpClient haClientLong;
+ static HttpClient HaClientLong(){
+  lock(clientLock){
+   if(haClientLong!=null)return haClientLong;
+   var h=new HttpClientHandler();
+   h.ServerCertificateCustomValidationCallback=(m,c,ch,er)=>er==System.Net.Security.SslPolicyErrors.None||m.RequestUri!=null&&IsPrivateHost(m.RequestUri.Host);
+   var cl=new HttpClient(h){Timeout=TimeSpan.FromSeconds(50)};
+   cl.DefaultRequestHeaders.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",haToken);
+   haClientLong=cl;return cl;
+  }
+ }
  static HttpClient HaClient(){
   lock(clientLock){
   if(haClient!=null)return haClient;
@@ -2106,9 +2747,9 @@ public sealed class QuickLaunch : NUIApplication {
   if(root.TryGetProperty("minutely_15",out var mq)&&mq.TryGetProperty("precipitation",out var mp))foreach(var v in mp.EnumerateArray())if(v.ValueKind==JsonValueKind.Number)soon+=v.GetDouble();
   return now<0.05&&soon<0.1;
  }
- static WeatherSummary FetchWeatherOpenMeteo(){
+ static WeatherSummary FetchWeatherOpenMeteo(double lat=48.8566,double lon=2.3522,string tz="Europe/Paris"){
   var result=new WeatherSummary();
-  const string url="https://api.open-meteo.com/v1/forecast?latitude=48.8566&longitude=2.3522&current=temperature_2m,weather_code,precipitation,cloud_cover&minutely_15=precipitation&forecast_minutely_15=4&hourly=temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=Europe%2FParis&forecast_days=7";
+  string url="https://api.open-meteo.com/v1/forecast?latitude="+lat.ToString(CultureInfo.InvariantCulture)+"&longitude="+lon.ToString(CultureInfo.InvariantCulture)+"&current=temperature_2m,weather_code,precipitation,cloud_cover&minutely_15=precipitation&forecast_minutely_15=4&hourly=temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone="+Uri.EscapeDataString(tz)+"&forecast_days=7";
   string json=null;
   for(int attempt=0;attempt<3&&string.IsNullOrEmpty(json);attempt++){
    if(attempt>0)System.Threading.Thread.Sleep(1200);
@@ -2143,6 +2784,7 @@ public sealed class QuickLaunch : NUIApplication {
       });
      }
      var dates=daily.GetProperty("time");var codes=daily.GetProperty("weather_code");var highs=daily.GetProperty("temperature_2m_max");var lows=daily.GetProperty("temperature_2m_min");
+     daily.TryGetProperty("precipitation_probability_max",out var rains);
      double high=highs[0].GetDouble();double low=lows[0].GetDouble();
      result.Temperature=R0(temperature).ToString(format,culture)+"°";
      result.Condition=WeatherDescription(result.Code);
@@ -2154,7 +2796,8 @@ public sealed class QuickLaunch : NUIApplication {
        Date=dates[i].GetString()??"",Code=code,
        High=R0(highs[i].GetDouble()).ToString(format,culture)+"°",
        Low=R0(lows[i].GetDouble()).ToString(format,culture)+"°",
-       Condition=WeatherDescription(code)
+       Condition=WeatherDescription(code),
+       Rain=rains.ValueKind==JsonValueKind.Array&&i<rains.GetArrayLength()&&rains[i].ValueKind==JsonValueKind.Number?Math.Round(rains[i].GetDouble()).ToString(format,culture)+"%":""
       });
      }
     }
