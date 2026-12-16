@@ -414,14 +414,29 @@ public sealed partial class QuickLaunch : NUIApplication {
    if(rcOn)rcAudio.Enqueue(buf);
   }catch(Exception x){Tlog("rcmic cb "+x.GetType().Name);}
  }
+ static readonly object rcLock=new object();
+ // Bluetooth set-up takes ~2.5 s the first time: done when the helper starts, not on the first press.
+ static bool RcInit(){
+  lock(rcLock){
+   if(rcReady)return true;
+   try{int i0=bt_initialize();rcCb=OnRcAudio;int i1=bt_hid_set_audio_data_receive_cb(rcCb,rcMark);Tlog("rcmic init bt="+i0+" cb="+i1);rcReady=i1==0;}
+   catch(Exception x){Tlog("rcmic init "+x.GetType().Name);}
+   return rcReady;
+  }
+ }
  static byte[] RecordRemote(out bool spoke){
   spoke=false;
   try{
-   if(!rcReady){int i0=bt_initialize();rcCb=OnRcAudio;int i1=bt_hid_set_audio_data_receive_cb(rcCb,rcMark);Tlog("rcmic init bt="+i0+" cb="+i1);rcReady=i1==0;if(!rcReady)return null;}
+   if(!RcInit())return null;
    while(rcAudio.TryDequeue(out _)){}rcCalls=0;
    rcOn=true;int r=bt_hid_rc_start_sending_voice(null);Tlog("rcmic start "+r);
    if(r!=0){rcOn=false;return null;}
-   var sw=Stopwatch.StartNew();while(rcAudio.IsEmpty&&sw.ElapsedMilliseconds<900&&!assistStop)System.Threading.Thread.Sleep(10);
+   // Usually the first packet comes within 0.2 s; a remote in Bluetooth power saving can take longer: ask again at
+   // 0.8 s and wait up to 2 s before falling back to the TV's microphone. A quick release does not cut this wait.
+   var sw=Stopwatch.StartNew();bool again=false;
+   while(rcAudio.IsEmpty&&sw.ElapsedMilliseconds<2000){
+    if(!again&&sw.ElapsedMilliseconds>800){again=true;try{bt_hid_rc_stop_sending_voice(null);}catch{}int r2=bt_hid_rc_start_sending_voice(null);Tlog("rcmic restart "+r2);}
+    System.Threading.Thread.Sleep(10);}
    if(rcAudio.IsEmpty){Tlog("rcmic no audio after "+sw.ElapsedMilliseconds+"ms");try{bt_hid_rc_stop_sending_voice(null);}catch{}rcOn=false;return null;}
    Tlog("rcmic first audio after "+sw.ElapsedMilliseconds+"ms");
    var all=new MemoryStream();var pend=new List<byte>();var clock=Stopwatch.StartNew();
@@ -869,7 +884,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   if(!watchHeld){watchHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
   watchTimer=new Tizen.NUI.Timer(300000);watchTimer.Tick+=(o,e)=>{RunCheck();return true;};watchTimer.Start();
   pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a))ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);if(pendingAsk.TryDequeue(out var ask))AskText(ask);while(pendingRemap.TryDequeue(out var rm))RunRemap(rm);try{CheckTimers();}catch(Exception tx){Tlog("timers "+tx.GetType().Name);}NextToast();return true;};pumpTimer.Start();
-  RunCheck();StartPush();Tlog("watch on");
+  RunCheck();StartPush();Task.Run(()=>RcInit());Tlog("watch on");
  }
  void StopWatch(){
   watchTimer?.Stop();watchTimer=null;pumpTimer?.Stop();pumpTimer=null;
