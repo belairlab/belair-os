@@ -159,7 +159,7 @@ public sealed class QuietHome : NUIApplication
  readonly List<NewsSection> newsSections=new List<NewsSection>();
  readonly string[] newsSectionNames={"Paris","Orléans","New York","France","Monde","Bourse","Analyses"};
  int BourseTab=>Array.IndexOf(newsSectionNames,"Bourse");
- readonly List<MarketQuote> marketQuotes=new List<MarketQuote>();
+ readonly List<MarketQuote> marketQuotes=new List<MarketQuote>();string pendingQuote;int pendingRange;
  readonly Dictionary<string,ArticleFull> articleCache=new Dictionary<string,ArticleFull>();
  DateTime lastMarketsRequest=DateTime.MinValue,articlePendingAt=DateTime.MinValue;string articlePending="";
  TextLabel marketValue,marketChange,marketTime,marketSub;View marketChartHost;
@@ -267,7 +267,7 @@ public sealed class QuietHome : NUIApplication
   }
   else if(requested=="show:swu-test"){swuTest=!swuTest;UpdateGuard();BuildPage();}
   else if(requested=="show:brief"){page=0;area=1;selected=0;BuildPage();OpenBrief();}
-  else if(requested!=null&&requested.StartsWith("show:quote:")){var qp=requested.Substring(11).Split(':');int qi,qr=0;if(int.TryParse(qp[0],out qi)){if(qp.Length>1)int.TryParse(qp[1],out qr);page=0;area=1;BuildPage();OpenNewsMenu(BourseTab);quoteIndex=qi;quoteRange=Math.Max(0,Math.Min(5,qr));area=11;quoteDetailOpen=true;BuildPage();}}
+  else if(requested!=null&&requested.StartsWith("show:quote:")){var qp=requested.Substring(11).Split(':');int qi,qr=0;if(!int.TryParse(qp[0],out qi))qi=marketQuotes.FindIndex(m=>m.Symbol==qp[0]);if(qp.Length>1)int.TryParse(qp[1],out qr);if(qi<0&&marketQuotes.Count==0){page=0;area=1;BuildPage();OpenNewsMenu(BourseTab);pendingQuote=qp[0];pendingRange=qr;}else if(qi>=0&&qi<marketQuotes.Count){page=0;area=1;BuildPage();OpenNewsMenu(BourseTab);quoteIndex=qi;quoteRange=Math.Max(0,Math.Min(5,qr));area=11;quoteDetailOpen=true;BuildPage();}}
   else if(requested!=null&&requested.StartsWith("show:light:")){page=5;area=1;selected=0;lightId=requested.Substring(11);lightOpen=true;lightRow=0;lightCol=0;BuildPage();}
   else if(requested!=null&&requested.StartsWith("show:catalog:")){page=5;area=1;selected=0;lightId=requested.Substring(13);lightOpen=true;catalogOpen=true;catIndex=0;catSel=0;catPage=0;catOnTabs=true;BuildPage();}
   else if(requested!=null&&requested.StartsWith("show:cover:")){page=5;area=1;selected=0;coverPopupEntity=requested.Substring(11);coverPopupSel=2;coverPopupOpen=true;BuildPage();}
@@ -694,9 +694,9 @@ public sealed class QuietHome : NUIApplication
    clock=null;heroArtPath=null;
    if(homeShelf==0){
     // Main mockup: what is playing, big on the full-bleed backdrop, two actions, then the "Regarder" shelf
-    // With the Apple TV live, its picture (and sound) plays in a small frame on the right (kept small so the poster behind shows), ending where the wallpaper drawing
-    // starts (HeroTextRight); the text stays on the left and stops 40 px before the frame.
-    bool liveOn=LiveWanted();const int fx=HeroColR+FrameGap,fy=HeroY+430-FrameH/2,fw=FrameW,fh=FrameH;heroFrame=null;
+    // With the Apple TV live, its picture (and sound) plays in a small frame under the text block (kept small so the poster behind shows),
+    // and the whole block moves up to sit centred between the tab bar and the "Regarder" shelf.
+    bool liveOn=LiveWanted();heroBase=liveOn?LiveHeroTop:HeroY+312;const int fx=96,fw=FrameW,fh=FrameH;int fy=heroBase+272;heroFrame=null;
     if(liveOn){
      var frame=Add(new View{Position2D=new Position2D(fx+fw/2,fy+fh/2),Size2D=new Size2D(fw,fh),PivotPoint=new Position(.5f,.5f,.5f),PositionUsesPivotPoint=true,CornerRadius=new Vector4(22,22,22,22)});
      if(live.AddCanvas(frame,0,0,fw,fh,22)){
@@ -711,14 +711,15 @@ public sealed class QuietHome : NUIApplication
      }else liveOn=false;
     }
     if(liveOn)live.Attach(13);else live.Detach();
+    // with the preview the text keeps a narrow column (it ends where "Reste 24 min" ends), so the backdrop stays visible
     int tr=liveOn?HeroColR:HeroTextRight;
-    heroTop=Text("ENTRÉE ACTIVE",96,HeroY+312,tr-96,34,22,muted,"Semibold");
+    heroTop=Text("ENTRÉE ACTIVE",96,heroBase,tr-96,34,22,muted,"Semibold");
     // the title stops before the wallpaper's drawing on the right (x 1000) and wraps on two lines
-    heroLive=liveOn;heroTitle=Text("Apple TV",90,HeroY+344,tr-90,140,104,ink,"Display");heroTitle.MultiLine=true;heroTitle.LineWrapMode=LineWrapMode.Word;heroTitle.Ellipsis=true;
-    heroSub=Text("",96,HeroY+486,tr-96,40,liveOn?24:28,muted,"Medium");heroSub.Ellipsis=true;heroSub.LineWrapMode=LineWrapMode.Word;heroTop.Ellipsis=true;
-    heroBar=(View)Add(new View{Position2D=new Position2D(96,HeroY+548),Size2D=new Size2D(HeroBarW,6),BackgroundColor=new Color(1,1,1,.25f),CornerRadius=new Vector4(3,3,3,3),Opacity=0});
+    heroLive=liveOn;heroTitle=Text("Apple TV",90,heroBase+32,tr-90,140,104,ink,"Display");heroTitle.MultiLine=true;heroTitle.LineWrapMode=LineWrapMode.Word;heroTitle.Ellipsis=true;
+    heroSub=Text("",96,heroBase+174,tr-96,40,liveOn?24:28,muted,"Medium");heroSub.Ellipsis=true;heroSub.LineWrapMode=LineWrapMode.Word;heroTop.Ellipsis=true;
+    heroBar=(View)Add(new View{Position2D=new Position2D(96,heroBase+236),Size2D=new Size2D(HeroBarW,6),BackgroundColor=new Color(1,1,1,.25f),CornerRadius=new Vector4(3,3,3,3),Opacity=0});
     heroFill=new View{Size2D=new Size2D(0,6),BackgroundColor=white,CornerRadius=new Vector4(3,3,3,3)};heroBar.Add(heroFill);
-    heroTime=Text("",96+HeroBarW+20,HeroY+534,Math.Min(300,tr-96-HeroBarW-20),34,22,muted,"Medium");
+    heroTime=Text("",96+HeroBarW+20,heroBase+222,Math.Min(300,tr-96-HeroBarW-20),34,22,muted,"Medium");
     // with the live preview the frame itself is the way back to the Apple TV: no button then
     if(!liveOn){
      var hb=Panel(96+200,HeroY+590+36,400,72,new Color(1,1,1,.80f),36);hb.PivotPoint=new Position(.5f,.5f,.5f);hb.PositionUsesPivotPoint=true;hb.BorderlineWidth=1.5f;hb.BorderlineColor=new Color(1,1,1,.95f);LiquidGlass(hb,26f);
@@ -1401,6 +1402,9 @@ public sealed class QuietHome : NUIApplication
    if(list.Count>0){marketQuotes.Clear();marketQuotes.AddRange(list);}
   }}catch{}
   UpdateMarketTile();
+  // a chart asked from the panel before Home had any quotes
+  if(pendingQuote!=null){int qi=marketQuotes.FindIndex(m=>m.Symbol==pendingQuote);pendingQuote=null;
+   if(qi>=0&&page==0&&newsMenuOpen&&newsCategoryIndex==BourseTab&&!newsDetailOpen){quoteIndex=qi;quoteRange=Math.Max(0,Math.Min(5,pendingRange));area=11;quoteDetailOpen=true;BuildPage();WriteState("markets_received:"+marketQuotes.Count);return;}}
   if(page==0&&newsMenuOpen&&!newsDetailOpen&&newsCategoryIndex==BourseTab){int previousArea=area;BuildPage();area=previousArea;if(area==8&&NewsItems(BourseTab).Count>0)selected=newsArticleSlotStart+Math.Min(newsArticleIndex,ArticleLimit()-1);else if(area==11&&quoteSlotStart>=0)selected=quoteSlotStart+Math.Min(quoteIndex,QuoteCount()-1);else{area=7;selected=newsCategorySlotStart+newsCategoryIndex;}UpdateFocus(false);}
   WriteState("markets_received:"+marketQuotes.Count);
  }
@@ -3022,7 +3026,7 @@ public sealed class QuietHome : NUIApplication
  int ConfigRows(){return remapKeys.Length+privacyRows.Length;}
  List<string[]> RemapChoices()
  {
-  var l=new List<string[]>{new[]{"","Par défaut"},new[]{"none","Ne rien faire"},new[]{"home","Accueil BelAir OS"},new[]{"backlight","Rétroéclairage TV"},new[]{"src:0","TV"},new[]{"src:13","HDMI 1 · Apple TV"},new[]{"src:14","HDMI 2"},new[]{"src:15","HDMI 3"},new[]{"src:16","HDMI 4"}};
+  var l=new List<string[]>{new[]{"","Par défaut"},new[]{"none","Ne rien faire"},new[]{"home","Accueil BelAir OS"},new[]{"backlight","Rétroéclairage TV"},new[]{"assist","Assistant vocal"},new[]{"src:0","TV"},new[]{"src:13","HDMI 1 · Apple TV"},new[]{"src:14","HDMI 2"},new[]{"src:15","HDMI 3"},new[]{"src:16","HDMI 4"}};
   foreach(var a in library)if(!a.Utility)l.Add(new[]{"app:"+a.Id,a.Name});
   return l;
  }
@@ -3207,7 +3211,7 @@ public sealed class QuietHome : NUIApplication
  // The settings button opens the helper's panel (works over any source) on its Réglages tab.
  void OpenPanelSettings(){
   IntPtr c;int r=app_control_create(out c);
-  if(r==0){try{r=app_control_set_app_id(c,"com.samsung.tv.quicklaunch");if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_toggle","1");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_tab","3");if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);}finally{app_control_destroy(c);}}
+  if(r==0){try{r=app_control_set_app_id(c,"com.samsung.tv.quicklaunch");if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_toggle","1");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_tab","4");if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);}finally{app_control_destroy(c);}}
   if(r!=0)OpenControlCenter();WriteState("panel_settings:"+r);
  }
  void OpenControlCenter(){RefreshSettings();ccOpen=true;ccSlideIn=true;ccClosing=false;ccSel=0;BuildPage();WriteState("control_center");}
@@ -4080,25 +4084,39 @@ public sealed class QuietHome : NUIApplication
  bool heroDemo;
  // Test entry only (show:herodemo): pretend a Plex title is playing so the full-screen backdrop can be checked.
  void ApplyHeroDemo(){heroDemo=false;var it=plexItems.FirstOrDefault(x=>x.Image!="");if(it==null)return;nowPlaying=new NowItem{Source="Apple TV",App="Plex",Title=it.Title,Sub=it.Sub,State="playing",Image=it.Image,Dur=5400,Pos=2100,Updated=""};BuildPage();}
- // HeroY moves the whole "what is playing" block (live frame, text, button) down from its original place
- // With the live frame the text column ends where the progress line ends ("reste 24 min"): bar + gap + time.
- const int HeroBarW=260,HeroTextRight=1000,HeroY=40,FrameW=244,FrameH=137,FrameGap=22,HeroTimeW=140,HeroColR=96+HeroBarW+20+HeroTimeW;bool heroLive;
- // The live frame sits right after the text column, its bottom on the progress bar.
+ // HeroY moves the "what is playing" block (text, button) down from its original place; heroBase is the block's top line.
+ // With the live frame the block (text, then the frame) starts higher, at LiveHeroTop, so it sits centred above the shelf.
+ const int HeroBarW=260,HeroTextRight=1000,HeroY=40,FrameW=244,FrameH=137,LiveHeroTop=340,HeroTimeW=140,HeroColR=96+HeroBarW+20+HeroTimeW;int heroBase=HeroY+312;bool heroLive;
+ // The live frame sits under the text block, aligned on its left edge.
  void PlaceHeroFrame()
  {
   if(heroFrame==null||liveSlotIndex<0||liveSlotIndex>=slots.Count)return;
   bool bar=heroBar!=null&&heroBar.Opacity>0;
-  // bottom edge 12 px above the progress bar (or the subtitle's bottom when there is no bar)
-  int x=HeroColR+FrameGap,y=(bar?(int)heroBar.PositionY:(int)(heroSub.PositionY+heroSub.SizeHeight))-FrameH-12;
+  // top edge 41 px under the progress bar (or the subtitle's bottom when there is no bar)
+  int x=96,y=(bar?(int)heroBar.PositionY+6:(int)(heroSub.PositionY+heroSub.SizeHeight))+41;
   heroFrame.Position2D=new Position2D(x+FrameW/2,y+FrameH/2);
   var sl=slots[liveSlotIndex];sl.X=x;sl.Y=y;
  }
- // Next to the live frame the subtitle has little room: a long one goes on two lines and the progress bar moves down.
+ // With the preview the title box (centred text) is cut to the title's own lines, so status, title and subtitle sit close together.
+ void TightenLiveHero()
+ {
+  float px=heroTitle.PixelSize;int line=(int)Math.Ceiling(px*1.22f);
+  // x 90 was for the 104 px title's side bearing: smaller titles line up with the status and the subtitle at x 96
+  heroTitle.PositionX=px>=80?92:96;heroTitle.SizeWidth=HeroColR-heroTitle.PositionX;
+  float h=0;try{h=heroTitle.GetHeightForWidth(heroTitle.SizeWidth);}catch{}
+  int lines=h>0?Math.Max(1,Math.Min(2,(int)Math.Round(h/line))):heroTitle.Text.Length*px*.56f>heroTitle.SizeWidth?2:1;
+  int ty=heroBase+50,th=lines*line;heroTitle.PositionY=ty;heroTitle.SizeHeight=th;
+  // title centred between the status line and the subtitle, progress bar 4 px under the subtitle box (tuned by eye on the TV)
+  int sy=ty+th;heroSub.PositionY=sy;
+  int by=sy+(int)heroSub.SizeHeight+4;heroBar.PositionY=by;heroTime.PositionY=by-14;
+ }
+ // In the narrow column (live preview) a long subtitle goes on two lines and the progress bar moves down.
  void SetHeroSub(string text)
  {
   bool two=heroLive&&text.Length>34;
   heroSub.MultiLine=two;heroSub.SizeHeight=two?66:40;heroSub.Text=Clip(text,heroLive?68:52);
-  int down=two?30:0;heroBar.PositionY=HeroY+548+down;heroTime.PositionY=HeroY+534+down;
+  int down=two?30:0;heroBar.PositionY=heroBase+236+down;heroTime.PositionY=heroBase+222+down;
+  if(heroLive)TightenLiveHero();
  }
  void UpdateHero()
  {

@@ -25,7 +25,7 @@ public sealed class QuickLaunch : NUIApplication {
  sealed class MetroSummary { public string Updated="",Source=""; public bool Available; public List<MetroDeparture> Next=new List<MetroDeparture>(); }
  sealed class TrafficSummary { public string Updated="",Header="",Description="",Effect=""; public bool Available,HasAlert; }
  sealed class NewsArticle { public string Title="",Summary="",Url="",Published="",Source="",Image=""; [System.Text.Json.Serialization.JsonIgnore] public long Sort; }
- sealed class MarketQuote { public string Symbol="",Name=""; public double Price,Previous; public long Time; public List<double> Points=new List<double>(); public List<long> Times=new List<long>(); }
+ sealed class MarketQuote { public string Symbol="",Name=""; public double Price,Previous,Open,DayHigh,DayLow,YearHigh,YearLow,Volume; public string Exchange="",Currency=""; public long Time,Start,End; public List<double> Points=new List<double>(); public List<long> Times=new List<long>(); }
  sealed class NewsSection { public string Name=""; public List<NewsArticle> Items=new List<NewsArticle>(); }
  sealed class NewsSummary { public string Updated=""; public List<NewsSection> Sections=new List<NewsSection>(); }
  [DllImport("libc.so.6")] static extern int malloc_trim(UIntPtr pad);
@@ -88,6 +88,146 @@ public sealed class QuickLaunch : NUIApplication {
   if(bannerQueue.Count>0){NextBanner();return;}
   if(bannerHeld){bannerHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
  }
+// Discreet alerts: a small card top right that closes by itself after a few seconds. It grabs no key and never takes
+ // focus, so the film keeps playing and the remote keeps driving the Apple TV. Waits while a banner or the panel is up.
+ Window toast;readonly Queue<string[]> toastQueue=new Queue<string[]>();Tizen.NUI.Timer toastTimer;Animation toastFade;
+ static readonly System.Collections.Concurrent.ConcurrentQueue<string[]> pendingNotices=new System.Collections.Concurrent.ConcurrentQueue<string[]>();
+ static void Notice(string title,string body,string icon,int seconds=8){pendingNotices.Enqueue(new[]{title,body,icon,seconds.ToString(CultureInfo.InvariantCulture)});Tlog("notice "+title);}
+ void NextToast(){
+  if(toast!=null||banner!=null||panelShown||assistWin!=null||toastQueue.Count==0)return;
+  var t=toastQueue.Dequeue();
+  try{
+   const int w=600,h=104;
+   toast=new Window("BelAirToast",new Rectangle(1920-w-40,40,w,h),true);
+   toast.Type=WindowType.Notification;toast.SetNotificationLevel(NotificationLevel.High);toast.SetAcceptFocus(false);toast.BackgroundColor=new Color(0,0,0,0);
+   var card=new View{Size2D=new Size2D(w,h),BackgroundColor=new Color(.07f,.09f,.14f,.90f),CornerRadius=new Vector4(26,26,26,26),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.14f),Opacity=0};
+   var tile=new View{Position2D=new Position2D(20,20),Size2D=new Size2D(64,64),CornerRadius=new Vector4(18,18,18,18),BackgroundColor=new Color(Tint(t[2]))};card.Add(tile);
+   string pic=BannerPicture(t[2]);if(pic!="")tile.Add(new ImageView{ResourceUrl=pic,Position2D=new Position2D(12,12),Size2D=new Size2D(40,40),FittingMode=FittingModeType.ShrinkToFit});
+   card.Add(new TextLabel{Text=t[0],Position2D=new Position2D(104,16),Size2D=new Size2D(w-128,38),PixelSize=25,TextColor=Color.White,VerticalAlignment=VerticalAlignment.Center,Ellipsis=true});
+   card.Add(new TextLabel{Text=t[1],Position2D=new Position2D(104,54),Size2D=new Size2D(w-128,32),PixelSize=19,TextColor=new Color(1,1,1,.75f),VerticalAlignment=VerticalAlignment.Center,Ellipsis=true});
+   toast.Add(card);toast.Show();
+   toastFade=new Animation(260);toastFade.AnimateTo(card,"Opacity",1f);toastFade.Play();
+   int secs=int.TryParse(t[3],out var sv)?Math.Max(3,Math.Min(60,sv)):8;
+   toastTimer=new Tizen.NUI.Timer((uint)secs*1000);toastTimer.Tick+=(o,e)=>{CloseToast(card);return false;};toastTimer.Start();
+   if(!bannerHeld&&!watchHeld)KeepWarm();
+   Tlog("notice shown "+t[0]);
+  }catch(Exception x){Tlog("notice fail "+x.GetType().Name+" "+x.Message);toast=null;}
+ }
+ void CloseToast(View card){
+  toastTimer?.Stop();toastTimer=null;
+  void Done(){try{toast?.Hide();toast?.Dispose();}catch{}toast=null;toastFade=null;NextToast();}
+  try{toastFade=new Animation(260);toastFade.AnimateTo(card,"Opacity",0f);toastFade.Finished+=(o,e)=>Done();toastFade.Play();}catch{Done();}
+ }
+// ---- voice assistant: the mic button (remap action "assist") → the TV's built-in microphone → Home Assistant ----
+ // Speech-to-text and the agent are Groq services set up in Home Assistant. While listening the Apple TV is paused
+ // (the TV's microphone also hears the film), and it plays again afterwards unless the request was to stop it.
+ const string assistStt="stt.groq_voix_reconnaissance_vocale",assistAgent="conversation.groq_assistant_assist";
+ Window assistWin;TextLabel assistTop,assistMain;View assistTile;Tizen.NUI.Timer assistTimer,assistClose;Animation assistPulse;
+ static volatile int assistStage; // 0 idle, 1 listening, 2 thinking
+ static volatile bool assistStop;static string assistConv="";static DateTime assistConvAt=DateTime.MinValue;
+ static readonly System.Collections.Concurrent.ConcurrentQueue<string[]> assistUi=new System.Collections.Concurrent.ConcurrentQueue<string[]>();
+ void Assist(){
+  if(assistStage==1){assistStop=true;Tlog("assist stop by key");return;} // second press: that's all
+  if(assistStage==2)return;
+  assistStop=false;assistStage=1;
+  ShowAssist("Assistant","Je t’écoute…",1);
+  if(assistTimer==null){assistTimer=new Tizen.NUI.Timer(100);assistTimer.Tick+=(o,e)=>{
+    while(assistUi.TryDequeue(out var u))ShowAssist(u[0],u[1],int.Parse(u[2]));
+    if(assistWin==null&&assistStage==0){assistTimer=null;return false;}return true;};assistTimer.Start();}
+  KeepWarm();Task.Run(AssistRun);
+ }
+ // stage 1 listening (red, pulsing), 2 thinking (amber), 3 answer (stays a while, then closes)
+ void ShowAssist(string top,string main,int stage){
+  try{
+   const int w=640,h=136;
+   if(assistWin==null){
+    assistWin=new Window("BelAirAssist",new Rectangle(1920-w-40,40,w,h),true);
+    assistWin.Type=WindowType.Notification;assistWin.SetNotificationLevel(NotificationLevel.High);assistWin.SetAcceptFocus(false);assistWin.BackgroundColor=new Color(0,0,0,0);
+    var card=new View{Size2D=new Size2D(w,h),BackgroundColor=new Color(.07f,.09f,.14f,.92f),CornerRadius=new Vector4(28,28,28,28),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.14f)};
+    assistTile=new View{Position2D=new Position2D(24,(h-72)/2),Size2D=new Size2D(72,72),CornerRadius=new Vector4(36,36,36,36),PivotPoint=new Position(.5f,.5f,.5f)};card.Add(assistTile);
+    string pic=BannerPicture("micro");if(pic!="")assistTile.Add(new ImageView{ResourceUrl=pic,Position2D=new Position2D(16,16),Size2D=new Size2D(40,40),FittingMode=FittingModeType.ShrinkToFit});
+    assistTop=new TextLabel{Position2D=new Position2D(116,18),Size2D=new Size2D(w-140,30),PixelSize=19,TextColor=new Color(1,1,1,.62f),VerticalAlignment=VerticalAlignment.Center,Ellipsis=true};card.Add(assistTop);
+    assistMain=new TextLabel{Position2D=new Position2D(116,50),Size2D=new Size2D(w-140,70),PixelSize=25,TextColor=Color.White,MultiLine=true,LineWrapMode=LineWrapMode.Word,VerticalAlignment=VerticalAlignment.Top,Ellipsis=true};card.Add(assistMain);
+    assistWin.Add(card);assistWin.Show();
+   }
+   assistTop.Text=top;assistMain.Text=main;
+   assistTile.BackgroundColor=new Color(stage==1?"#E5484D":stage==2?"#E5A00D":"#7C5CFF");
+   assistPulse?.Stop();assistPulse=null;assistTile.Scale=new Vector3(1,1,1);
+   if(stage==1){assistPulse=new Animation(900){Looping=true};var k=new KeyFrames();k.Add(0,new Vector3(1,1,1));k.Add(.5f,new Vector3(1.12f,1.12f,1));k.Add(1,new Vector3(1,1,1));assistPulse.AnimateBetween(assistTile,"Scale",k);assistPulse.Play();}
+   assistClose?.Stop();assistClose=null;
+   if(stage==3){assistClose=new Tizen.NUI.Timer((uint)Math.Min(20000,8000+main.Length*60));assistClose.Tick+=(o,e)=>{CloseAssist();return false;};assistClose.Start();}
+  }catch(Exception x){Tlog("assist ui "+x.GetType().Name+" "+x.Message);}
+ }
+ void CloseAssist(){
+  assistClose?.Stop();assistClose=null;assistPulse?.Stop();assistPulse=null;
+  try{assistWin?.Hide();assistWin?.Dispose();}catch{}
+  assistWin=null;assistTop=null;assistMain=null;assistTile=null;
+ }
+ static void AssistRun(){
+  bool paused=false;string heard="";
+  try{
+   try{string js=HaGet("/api/states/media_player.appletv_appletv");if(js!=null)using(var d=JsonDocument.Parse(js))paused=Str(d.RootElement,"state")=="playing";}catch{}
+   if(paused)HaPost("/api/services/media_player/media_pause","{\"entity_id\":\"media_player.appletv_appletv\"}");
+   bool spoke;byte[] pcm=RecordSpeech(out spoke);
+   if(!spoke){assistUi.Enqueue(new[]{"Assistant","Je n’ai rien entendu.","3"});return;}
+   assistStage=2;assistUi.Enqueue(new[]{"Assistant","Je réfléchis…","2"});
+   heard=(Transcribe(pcm)??"").Trim();
+   if(heard==""){assistUi.Enqueue(new[]{"Assistant","Je n’ai pas compris, réessaie.","3"});return;}
+   assistUi.Enqueue(new[]{"« "+heard+" »","…","2"});
+   string answer=Converse(heard);
+   assistUi.Enqueue(new[]{"« "+heard+" »",answer!=""?answer:"L’assistant ne répond pas pour le moment.","3"});
+  }catch(Exception x){Tlog("assist "+x.GetType().Name+" "+x.Message);assistUi.Enqueue(new[]{"Assistant","L’assistant a rencontré une erreur.","3"});}
+  finally{
+   assistStage=0;
+   if(paused&&!Regex.IsMatch(heard,@"pause|stop|arr[eê]t|coupe|[ée]tein",RegexOptions.IgnoreCase))HaPost("/api/services/media_player/media_play","{\"entity_id\":\"media_player.appletv_appletv\"}");
+  }
+ }
+ // 16 kHz mono from the TV's built-in microphone, 50 ms at a time. The first 300 ms give the room's noise level;
+ // speech starts above it, and 800 ms back near it ends the recording (8 s at most, or a second press on the mic button).
+ static byte[] RecordSpeech(out bool spoke){
+  spoke=false;var ms=new MemoryStream();var sw=Stopwatch.StartNew();double floor=0,peak=0;int n=0,quiet=0;
+  var psi=new ProcessStartInfo("/usr/bin/parecord","--device=tizentv-builtin-source --rate=16000 --channels=1 --format=s16le --raw"){RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+  using(var p=Process.Start(psi)){
+   var st=p.StandardOutput.BaseStream;var buf=new byte[1600];
+   while(!assistStop&&sw.ElapsedMilliseconds<8000){
+    int got=0;while(got<buf.Length){int k=st.Read(buf,got,buf.Length-got);if(k<=0)break;got+=k;}
+    if(got<=0)break;ms.Write(buf,0,got);
+    double sum=0;for(int i=0;i+1<got;i+=2){double v=(short)(buf[i]|buf[i+1]<<8);sum+=v*v;}double rms=Math.Sqrt(sum/Math.Max(1,got/2));n++;peak=Math.Max(peak,rms);
+    if(n<=6){floor=Math.Max(floor,rms);continue;}
+    if(!spoke){if(rms>Math.Max(500,floor*2.2)){spoke=true;quiet=0;}else if(sw.ElapsedMilliseconds>5000)break;}
+    else{if(rms<Math.Max(350,floor*1.5))quiet++;else quiet=0;if(quiet>=16)break;}
+   }
+   try{p.Kill();}catch{}
+  }
+  if(assistStop&&ms.Length>16000)spoke=true; // stopped by hand: send what was said
+  Tlog("assist rec "+ms.Length/32+"ms floor="+(int)floor+" peak="+(int)peak+" spoke="+spoke);
+  return ms.ToArray();
+ }
+ static string Transcribe(byte[] pcm){
+  LoadHaConfig();
+  var wav=new MemoryStream();var bw=new BinaryWriter(wav);
+  bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));bw.Write(36+pcm.Length);bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));bw.Write(16);bw.Write((short)1);bw.Write((short)1);bw.Write(16000);bw.Write(32000);bw.Write((short)2);bw.Write((short)16);
+  bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));bw.Write(pcm.Length);bw.Write(pcm);bw.Flush();var bytes=wav.ToArray();
+  foreach(var b in haUrls){var sw=Stopwatch.StartNew();try{
+   var ct=new ByteArrayContent(bytes);ct.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+   var req=new HttpRequestMessage(HttpMethod.Post,b+"/api/stt/"+assistStt){Content=ct};req.Headers.TryAddWithoutValidation("X-Speech-Content","format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language=fr-FR");
+   using(var resp=HaClient().SendAsync(req).GetAwaiter().GetResult()){string js=resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();Tlog("assist stt "+(int)resp.StatusCode+" "+sw.ElapsedMilliseconds+"ms");
+    if(resp.IsSuccessStatusCode)using(var d=JsonDocument.Parse(js))return Str(d.RootElement,"text");}
+  }catch(Exception x){Tlog("assist stt "+x.GetType().Name);}}
+  return null;
+ }
+ // The answer as text; follow-up questions within 3 minutes keep the same conversation.
+ static string Converse(string text){
+  if((DateTime.UtcNow-assistConvAt).TotalMinutes>3)assistConv="";
+  var q=new Dictionary<string,string>{{"text",text},{"language","fr"},{"agent_id",assistAgent}};if(assistConv!="")q["conversation_id"]=assistConv;
+  var sw=Stopwatch.StartNew();string js=HaPostJson("/api/conversation/process",JsonSerializer.Serialize(q));Tlog("assist agent "+(js!=null)+" "+sw.ElapsedMilliseconds+"ms");
+  if(js==null)return "";
+  using(var d=JsonDocument.Parse(js)){var r=d.RootElement;assistConv=Str(r,"conversation_id");assistConvAt=DateTime.UtcNow;
+   var resp=r.GetProperty("response");string speech="";
+   try{speech=resp.GetProperty("speech").GetProperty("plain").GetProperty("speech").GetString()??"";}catch{}
+   if(Str(resp,"response_type")=="error"&&speech.IndexOf("rate limit",StringComparison.OrdinalIgnoreCase)>=0)return "Trop de demandes d’un coup : réessaie dans une minute.";
+   return speech;}
+ }
 // Icons drawn for the banners (white on the coloured tile), written once to the helper's own data folder.
  static readonly Dictionary<string,string> bannerIcons=new Dictionary<string,string>{
   {"info","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='26' fill='none' stroke='#fff' stroke-width='5'/><rect x='29' y='27' width='6' height='20' rx='3' fill='#fff'/><circle cx='32' cy='19' r='4' fill='#fff'/></svg>"},
@@ -96,9 +236,12 @@ public sealed class QuickLaunch : NUIApplication {
   {"plex","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M22 10h14l16 22-16 22H22l16-22z' fill='#fff'/></svg>"},
   {"maison","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M10 30L32 11l22 19' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/><path d='M17 27v25h30V27' fill='none' stroke='#fff' stroke-width='5' stroke-linejoin='round'/><rect x='27' y='37' width='10' height='15' fill='#fff'/></svg>"},
   {"velo","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><g fill='none' stroke='#fff' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'><circle cx='16' cy='42' r='10'/><circle cx='48' cy='42' r='10'/><path d='M16 42l10-18h16l6 18M26 24l8 18h-18M38 16h8'/></g></svg>"},
+  {"metro","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='26' fill='none' stroke='#fff' stroke-width='5'/><path d='M20 44V20l12 16 12-16v24' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/></svg>"},
+  {"bourse","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M8 46l16-16 10 10 20-22' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/><path d='M42 18h12v12' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/></svg>"},
+  {"micro","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect x='23' y='8' width='18' height='32' rx='9' fill='#fff'/><path d='M14 30a18 18 0 0 0 36 0M32 48v9M22 57h20' fill='none' stroke='#fff' stroke-width='5' stroke-linecap='round'/></svg>"},
   {"alerte","<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M32 8l26 46H6z' fill='none' stroke='#fff' stroke-width='5' stroke-linejoin='round'/><rect x='29' y='24' width='6' height='16' rx='3' fill='#fff'/><circle cx='32' cy='47' r='3.5' fill='#fff'/></svg>"},
  };
- static readonly Dictionary<string,string> iconTint=new Dictionary<string,string>{{"info","#5B7CFA"},{"pluie","#2F80ED"},{"felix","#27AE60"},{"plex","#E5A00D"},{"maison","#8E5CF7"},{"velo","#16A085"},{"alerte","#E74C3C"}};
+ static readonly Dictionary<string,string> iconTint=new Dictionary<string,string>{{"info","#5B7CFA"},{"pluie","#2F80ED"},{"felix","#27AE60"},{"plex","#E5A00D"},{"maison","#8E5CF7"},{"velo","#16A085"},{"alerte","#E74C3C"},{"metro","#C9A227"},{"bourse","#2D9CDB"}};
  // "icon name" → drawn icon; "camera.x" / "image.x" / any entity with a picture → that picture through Home Assistant.
  static string BannerPicture(string what){
   try{
@@ -124,7 +267,7 @@ public sealed class QuickLaunch : NUIApplication {
   if(watchTimer!=null)return;
   if(!watchHeld){watchHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
   watchTimer=new Tizen.NUI.Timer(300000);watchTimer.Tick+=(o,e)=>{RunCheck();return true;};watchTimer.Start();
-  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a))ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");return true;};pumpTimer.Start();
+  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a))ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);NextToast();return true;};pumpTimer.Start();
   RunCheck();StartPush();Tlog("watch on");
  }
  void StopWatch(){
@@ -159,10 +302,13 @@ public sealed class QuickLaunch : NUIApplication {
            HaPost("/api/services/media_player/"+(want=="playing"?"media_play":"media_pause"),"{\"entity_id\":\"media_player.appletv_appletv\"}");Tlog("restore "+want+" (was "+now+")");}});}
          continue;}
         if(sid==1){var d=ev.GetProperty("data");string img=Str(d,"image");string to=d.TryGetProperty("timeout",out var tv)?tv.ToString():"0";
-         Alert(Str(d,"title")!=""?Str(d,"title"):"Maison",Str(d,"message"),img!=""?img:"maison",to);}
+         string ttl=Str(d,"title")!=""?Str(d,"title"):"Maison";
+         // "discret": true → the small card that closes by itself (timeout in seconds, 8 by default)
+         if(d.TryGetProperty("discret",out var dv)&&dv.ValueKind==JsonValueKind.True){int ds;Notice(ttl,Str(d,"message"),img!=""&&!img.Contains('.')?img:"maison",int.TryParse(to,out ds)&&ds>0?ds:8);}
+         else Alert(ttl,Str(d,"message"),img!=""?img:"maison",to);}
         else{var trig=ev.GetProperty("variables").GetProperty("trigger");string from=Str(trig.GetProperty("from_state"),"state"),now=Str(trig.GetProperty("to_state"),"state");
-         if(from=="cleaning"&&(now=="returning"||now=="docked"))Alert("Félix a terminé","Le ménage est fini, il rentre à sa base.","image.felix_map_0");
-         else if(now=="error"&&from!="error")Alert("Félix a besoin d’aide","Il est bloqué ou en erreur. Voir la page Félix ou l’appli Roborock.","alerte");}
+         if(from=="cleaning"&&(now=="returning"||now=="docked"))Notice("Félix a terminé","Le ménage est fini, il rentre à sa base.","felix",10);
+         else if(now=="error"&&from!="error")Notice("Félix est bloqué","Il a besoin d’aide : voir la page Félix ou l’appli Roborock.","alerte",20);}
        }}catch{}
       }
       return null;
@@ -175,7 +321,7 @@ public sealed class QuickLaunch : NUIApplication {
  }
  static void RunCheck(){
   if(System.Threading.Interlocked.Exchange(ref checking,1)==1)return;
-  Task.Run(()=>{try{CheckRain();}catch{}finally{System.Threading.Interlocked.Exchange(ref checking,0);}});
+  Task.Run(()=>{try{try{CheckRain();}catch{}try{CheckMetro();}catch{}try{CheckMarkets();}catch{}}finally{System.Threading.Interlocked.Exchange(ref checking,0);}});
  }
  // Alerts come from background threads: a Home Assistant picture is fetched here, so showing the banner on the main
  // thread (which also answers the Home key) never waits on the network.
@@ -190,7 +336,35 @@ public sealed class QuickLaunch : NUIApplication {
   if(rain==null||rain.Count<5)return;
   if(rain.All(r=>r.Item2<0.1)){rainAlerted=false;return;}
   if(!rainAlerted&&rain[0].Item2<0.1){int i=rain.FindIndex(r=>r.Item2>=0.2);if(i>0&&i<=4){rainAlerted=true;double total=rain.Skip(i).Take(4).Sum(r=>r.Item2);
-   Alert("Pluie vers "+rain[i].Item1,"Environ "+total.ToString("0.0",CultureInfo.GetCultureInfo("fr-FR"))+" mm attendus dans l’heure à Paris 12e. Pensez au parapluie.","pluie");}}
+   Notice("Pluie vers "+rain[i].Item1,"Environ "+total.ToString("0.0",CultureInfo.GetCultureInfo("fr-FR"))+" mm attendus dans l’heure. Pensez au parapluie.","pluie",12);}}
+ }
+ // Line 6 disrupted, in the morning only (6 h – 10 h): once per disruption and per day.
+ static string metroAlerted="";static DateTime lastMetroCheck=DateTime.MinValue;
+ static void CheckMetro(){
+  var now=DateTime.Now;if(now.Hour<6||now.Hour>=10)return;
+  if((DateTime.UtcNow-lastMetroCheck).TotalMinutes<10)return;
+  lastMetroCheck=DateTime.UtcNow;var t=ParseTraffic(FetchAlertsJson());if(!t.HasAlert)return;
+  string key=now.ToString("yyyyMMdd")+t.Header;if(key==metroAlerted)return;metroAlerted=key;
+  Notice("Ligne 6 · "+(t.Header!=""?t.Header:"perturbée"),t.Description!=""?t.Description:t.Effect,"metro",15);
+ }
+ // A quote of the Bourse tab moving 3 % or more since the previous close, while its market is open: once per day and direction.
+ static readonly HashSet<string> marketAlerted=new HashSet<string>();static DateTime lastMarketCheck=DateTime.MinValue;
+ static void CheckMarkets(){
+  var now=DateTime.Now;if(now.DayOfWeek==DayOfWeek.Saturday||now.DayOfWeek==DayOfWeek.Sunday||now.Hour<9||now.Hour>=23)return;
+  if((DateTime.UtcNow-lastMarketCheck).TotalMinutes<15)return;lastMarketCheck=DateTime.UtcNow;
+  var list=MarketAge()<600?CachedMarkets():FetchMarkets();if(list==null)return;
+  long unix=DateTimeOffset.UtcNow.ToUnixTimeSeconds();var fr=CultureInfo.GetCultureInfo("fr-FR");var hits=new List<string[]>();
+  foreach(var q in list){
+   if(q.Previous<=0||q.Symbol=="EURUSD=X"||unix-q.Time>1800)continue; // a closed market still shows its last session's move
+   double pct=(q.Price-q.Previous)/q.Previous*100;if(Math.Abs(pct)<3)continue;
+   string key=DateTimeOffset.FromUnixTimeSeconds(q.Time).ToString("yyyyMMdd")+q.Symbol+(pct>0?"+":"-");
+   lock(marketAlerted){if(!marketAlerted.Add(key))continue;}
+   string cur=q.Currency=="USD"?" $":q.Currency=="EUR"?" €":"",fmt=q.Price>=1000?"N0":"N2";
+   hits.Add(new[]{q.Name+" "+(pct>0?"+":"−")+Math.Abs(pct).ToString("0.0",fr)+" %","Cours "+q.Price.ToString(fmt,fr)+cur+" · clôture veille "+q.Previous.ToString(fmt,fr)+cur});
+  }
+  // several at once (often at the US opening): one card that lists them
+  if(hits.Count==1)Notice(hits[0][0],hits[0][1],"bourse",12);
+  else if(hits.Count>1)Notice("Bourse · "+hits.Count+" fortes variations",string.Join(" · ",hits.Select(h=>h[0])),"bourse",15);
  }
  // ---- rain in the next two hours, 15-minute steps (same place as the forecast) ----
  static HttpClient webClient;
@@ -421,10 +595,10 @@ public sealed class QuickLaunch : NUIApplication {
  // OK and Back are grabbed for it, then given back. Home items come from Home. ----
  sealed class PanelItem { public string Kind,Id,Name; public View Card,Dot; public TextLabel State,Label; public int Row,Col,Y=-1; public bool Compact; }
  static QuickLaunch self;
- TextLabel panelClock,panelDate;Window panelWin;View panelBody;readonly List<PanelItem> panelItems=new List<PanelItem>();int panelSel,panelTab;Tizen.NUI.Timer panelTimer;DateTime panelLastKey;bool panelHeld;
+ TextLabel panelClock,panelDate,panelHint;Window panelWin;View panelBody;readonly List<PanelItem> panelItems=new List<PanelItem>();int panelSel,panelTab;Tizen.NUI.Timer panelTimer;DateTime panelLastKey;bool panelHeld;
  readonly System.Collections.Concurrent.ConcurrentQueue<Action> panelUi=new System.Collections.Concurrent.ConcurrentQueue<Action>();
  static readonly string[] panelKeys={"Up","Down","Left","Right","Return","KP_Enter","XF86Back","XF86Exit"};
- static readonly string[] panelTabs={"Maison","Métro","Météo","Réglages"};
+ static readonly string[] panelTabs={"Maison","Métro","Météo","Bourse","Réglages"};const int tabBourse=3;
  const int panelW=780,panelH=1000;
  static Color WithA(Color c,float a){return new Color(c.R,c.G,c.B,a);}
  static string PanelFile(){return System.IO.Path.Combine(SharedDir("config"),"panel.txt");}
@@ -469,7 +643,7 @@ public sealed class QuickLaunch : NUIApplication {
    panelWin.BackgroundColor=new Color(0,0,0,0);
    LoadPanelTheme();
    // translucent, so the picture behind (Apple TV, TV) stays visible; the room cards carry the contrast
-   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.04f,.05f,.08f,.58f):new Color(.97f,.97f,.98f,.62f),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
+   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.04f,.05f,.08f,.76f):new Color(.97f,.97f,.98f,.80f),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
    panelWin.Add(root);
    // BelAir OS's own wallpaper, cropped to the panel, under the same veil as its inner pages
    string wall=usePanelWall?PanelWallpaper():"";Tlog("panel theme dark="+pDark+" wall="+(wall==""?"none":wall+" "+(File.Exists(wall)?new FileInfo(wall).Length:0)));
@@ -479,31 +653,32 @@ public sealed class QuickLaunch : NUIApplication {
     root.Add(new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=veil});}
    panelClock=PL(DateTime.Now.ToString("HH:mm"),40,22,300,60,46,pWhite);root.Add(panelClock);
    panelDate=PL(FrenchDay(DateTime.Now.ToString("yyyy-MM-dd")),42,76,320,28,17,pSoft);root.Add(panelDate);
-   var hint=PL("←/→ onglets · ↑/↓ choisir · OK détails · OK long allumer/éteindre · Retour",0,panelH-50,panelW,30,17,pFaint);hint.HorizontalAlignment=HorizontalAlignment.Center;root.Add(hint);
+   panelHint=PL("",0,panelH-50,panelW,30,17,pFaint);panelHint.HorizontalAlignment=HorizontalAlignment.Center;root.Add(panelHint);
    panelBody=new View{Position2D=new Position2D(0,0),Size2D=new Size2D(panelW,panelH)};root.Add(panelBody);
    panelTab=Math.Max(0,Math.Min(panelTabs.Length-1,tab));BuildPanelTab(true);
    panelWin.KeyEvent+=OnPanelKey;panelWin.Show();
    // compositor blur of the picture behind the panel (Tizen 10 NUI); the panel stays translucent over it
-   try{panelWin.BlurInfo=new WindowBlurInfo(WindowBlurType.Background,24,44);Tlog("panel blur on");}catch(Exception bx){Tlog("panel blur "+bx.GetType().Name);}
+   try{panelWin.BlurInfo=new WindowBlurInfo(WindowBlurType.Background,80,44);Tlog("panel blur on");}catch(Exception bx){Tlog("panel blur "+bx.GetType().Name);}
    IntPtr hnd=NativeWindow(panelWin);int grabbedKeys=0;
    if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)if(ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabExclusive))grabbedKeys++;
    panelLastKey=DateTime.UtcNow;
    if(!panelHeld){panelHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
-   panelTimer=new Tizen.NUI.Timer(150);panelTimer.Tick+=(o,e)=>{while(panelUi.TryDequeue(out var a))try{a();}catch{}if(panelClock!=null){string hm=DateTime.Now.ToString("HH:mm");if(panelClock.Text!=hm){panelClock.Text=hm;panelDate.Text=FrenchDay(DateTime.Now.ToString("yyyy-MM-dd"));}}if(panelWin!=null&&(DateTime.UtcNow-panelLastKey).TotalSeconds>45){ClosePanel();return false;}return panelWin!=null;};panelTimer.Start();
+   panelTimer=new Tizen.NUI.Timer(150);panelTimer.Tick+=(o,e)=>{while(panelUi.TryDequeue(out var a))try{a();}catch{}if(panelClock!=null){string hm=DateTime.Now.ToString("HH:mm");if(panelClock.Text!=hm){panelClock.Text=hm;panelDate.Text=FrenchDay(DateTime.Now.ToString("yyyy-MM-dd"));}}if(panelWin!=null&&(DateTime.UtcNow-panelLastKey).TotalSeconds>(panelTab==tabBourse?120:45)){ClosePanel();return false;}if(panelWin!=null&&panelTab==tabBourse&&panelLamp==null)BourseTick();return panelWin!=null;};panelTimer.Start();
    Tlog("panel open keys="+grabbedKeys);
   }catch(Exception x){Tlog("panel fail "+x.GetType().Name+" "+x.Message);ClosePanel();}
  }
  // Rebuilds the tab row and the content of the current tab; focus starts on the tab row.
  void BuildPanelTab(bool focusTabs){
-  panelLamp=null;
+  panelLamp=null;bourseDetail=null;ddChart=null;
   while(panelBody.ChildCount>0){var c=panelBody.GetChildAt(0);panelBody.Remove(c);c.Dispose();}
   panelItems.Clear();
   int tx=panelW-40;
-  for(int i=panelTabs.Length-1;i>=0;i--){int tw=40+panelTabs[i].Length*14;tx-=tw;
+  for(int i=panelTabs.Length-1;i>=0;i--){int tw=26+panelTabs[i].Length*12;tx-=tw;
    bool act=i==panelTab;var t=new View{Position2D=new Position2D(tx,32),Size2D=new Size2D(tw,48),CornerRadius=new Vector4(24,24,24,24),BackgroundColor=act?(pDark?new Color(1,1,1,.94f):pAccent):pTile};
-   var l=PL(panelTabs[i],0,0,tw,48,20,act?(pDark?new Color(.07f,.08f,.12f,1):new Color(1,1,1,1)):pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;t.Add(l);panelBody.Add(t);
-   panelItems.Add(new PanelItem{Kind="tab",Id=i.ToString(),Name=panelTabs[i],Card=t,Row=-1,Col=i});tx-=12;}
-  if(panelTab==0)BuildHomeTab();else if(panelTab==1)BuildMetroTab();else if(panelTab==2)BuildWeatherTab();else BuildSettingsTab();
+   var l=PL(panelTabs[i],0,0,tw,48,18,act?(pDark?new Color(.07f,.08f,.12f,1):new Color(1,1,1,1)):pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;t.Add(l);panelBody.Add(t);
+   panelItems.Add(new PanelItem{Kind="tab",Id=i.ToString(),Name=panelTabs[i],Card=t,Row=-1,Col=i});tx-=10;}
+  if(panelHint!=null)panelHint.Text=panelTab==tabBourse?"←/→ onglets ou période · ↑/↓ choisir · OK fiche détaillée · Retour":"←/→ onglets · ↑/↓ choisir · OK détails · OK long allumer/éteindre · Retour";
+  if(panelTab==0)BuildHomeTab();else if(panelTab==1)BuildMetroTab();else if(panelTab==2)BuildWeatherTab();else if(panelTab==tabBourse)BuildBourseTab();else BuildSettingsTab();
   panelSel=focusTabs?panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab):Math.Max(0,panelItems.FindIndex(x=>x.Kind!="tab"));
   PaintPanel();
  }
@@ -636,6 +811,262 @@ public sealed class QuickLaunch : NUIApplication {
       r.Add(WxIcon(dd.Code,14,8,40));r.Add(PL(FrenchDay(dd.Date),62,0,280,56,20,pWhite));r.Add(PL(dd.Condition,340,0,220,56,18,pSoft));
       var t=PL(dd.High+" / "+dd.Low,panelW-80-200,0,180,56,20,pWhite);t.HorizontalAlignment=HorizontalAlignment.End;r.Add(t);panelBody.Add(r);y+=64;}}});});
  }
+ // ---- Bourse tab: the quotes of BelAir OS's Bourse page. The focused quote's chart on top (←/→ change the period), one
+ // row per quote under it with today's line and change. OK opens the quote's sheet in the panel: price, chart over a
+ // chosen period with its scale, the key figures and the recent performance. ----
+ static readonly string[] bRangeIds={"1d","5d","1mo","6mo","1y","max"},bRangeChips={"1J","5J","1M","6M","1A","Max"};
+ static readonly string[] dRangeIds={"1d","5d","1mo","3mo","6mo","ytd","1y","5y","max"};
+ static readonly Dictionary<string,string> rangePeriod=new Dictionary<string,string>{{"1d","aujourd’hui"},{"5d","sur 5 jours"},{"1mo","sur 1 mois"},{"3mo","sur 3 mois"},{"6mo","sur 6 mois"},{"ytd","depuis le 1er janvier"},{"1y","sur 1 an"},{"5y","sur 5 ans"},{"max","depuis l’origine"}};
+ static readonly int[] heroToDetail={0,1,2,4,6,8};
+ static readonly HashSet<string> bUsd=new HashSet<string>{"QQQ","NVDA","AMD","MU","SNDK","GOOGL","AAPL","GC=F","HG=F"};
+ static readonly HashSet<string> bGroupEnd=new HashSet<string>{"QQQ","AAPL"}; // small gaps after the indices and after the shares
+ static readonly CultureInfo frCulture=CultureInfo.GetCultureInfo("fr-FR");
+ static string bourseSym="^FCHI";static int bourseRange,detailRange;
+ sealed class BourseRow{public TextLabel Price,Pct;public View Pill;public ImageView Spark;}
+ readonly Dictionary<string,BourseRow> bourseRows=new Dictionary<string,BourseRow>();readonly List<string> bourseOrder=new List<string>();
+ readonly HashSet<string> bourseLoadingKeys=new HashSet<string>(),bourseFailedKeys=new HashSet<string>();
+ View bourseHero;View[] bhChips;ImageView bhChart;TextLabel bhName,bhStatus,bhPrice,bhChange,bhPeriod,bhHi,bhLo,bhFrom,bhTo,bhInfo;
+ string bourseShown="";bool bourseLoading;DateTime bourseAsked=DateTime.MinValue;
+ string bourseDetail,detailShown="";ImageView ddChart;TextLabel ddName,ddSub,ddPrice,ddChange,ddPeriod,ddInfo;readonly List<View> ddChips=new List<View>();
+ readonly TextLabel[] ddGrid=new TextLabel[4],ddX=new TextLabel[4],ddStat=new TextLabel[8],ddPerf=new TextLabel[4];
+ static string BNum(double v){return (Math.Abs(v)<20?v.ToString("N4",frCulture):v.ToString("N2",frCulture)).Replace(' ',' ').Replace(' ',' ');}
+ static string BPrice(string sym,double v){return bUsd.Contains(sym)?BNum(v)+" $":BNum(v);}
+ static double BPct(MarketQuote q){return q.Previous>0?(q.Price-q.Previous)/q.Previous*100:0;}
+ static string BPctText(double p){return (p>=0?"+":"−")+Math.Abs(p).ToString("0.00",frCulture)+" %";}
+ static string BVol(double v){return v<=0?"—":v>=1e9?(v/1e9).ToString("0.##",frCulture)+" Md":v>=1e6?(v/1e6).ToString("0.#",frCulture)+" M":v>=1e3?(v/1e3).ToString("0",frCulture)+" k":v.ToString("0",frCulture);}
+ Color BColor(double p){return p>=0?(pDark?new Color(.47f,.93f,.66f,1):new Color(.10f,.55f,.30f,1)):(pDark?new Color(1f,.55f,.52f,1):new Color(.78f,.16f,.13f,1));}
+ string BHex(double p){return p>=0?(pDark?"#78EDA8":"#1A8C4D"):(pDark?"#FF8C85":"#C72921");}
+ // The day's chart spans the whole session (as in Apple's Stocks) when Yahoo gives its hours and the points fall inside.
+ static void BSession(MarketQuote q,out long x0,out long x1){
+  x0=x1=0;int n=q.Times.Count;
+  if(q.Start>0&&q.End>q.Start&&n>1&&n==q.Points.Count&&q.Times[0]>=q.Start-3600&&q.Times[n-1]<=q.End+3600){x0=Math.Min(q.Start,q.Times[0]);x1=Math.Max(q.End,q.Times[n-1]);}
+ }
+ static string BTime(long unix,string range){
+  var t=DateTimeOffset.FromUnixTimeSeconds(unix).ToLocalTime();
+  switch(range){case "1d":return t.ToString("HH:mm");case "5d":return t.ToString("ddd d",frCulture);case "1mo":case "3mo":return t.ToString("d MMM",frCulture);
+   case "6mo":case "ytd":case "1y":return t.ToString("MMM yy",frCulture);default:return t.ToString("yyyy");}
+ }
+ static string BStatus(MarketQuote q){
+  if(q.Time<=0)return "";var at=DateTimeOffset.FromUnixTimeSeconds(q.Time);var t=at.ToLocalTime();
+  if((DateTimeOffset.UtcNow-at).TotalMinutes<20)return "En direct · "+t.ToString("HH:mm");
+  string day=t.Date==DateTime.Today?"aujourd’hui":t.Date==DateTime.Today.AddDays(-1)?"hier":t.ToString("ddd d MMM",frCulture);
+  return "Clôture "+day+" à "+t.ToString("HH:mm");
+ }
+ // Line chart as an SVG named after its content, so the image cache never shows an old chart. With grid>0, that many
+ // bands of light horizontal lines; lo/hi are the values at the bottom and top of the drawing area.
+ static string ChartFile(List<double> pts,List<long> times,double baseline,long x0,long x1,int w,int h,string stroke,double width,bool area,string baseColor){return ChartFile(pts,times,baseline,x0,x1,w,h,stroke,width,area,baseColor,0,out _,out _);}
+ static string ChartFile(List<double> pts,List<long> times,double baseline,long x0,long x1,int w,int h,string stroke,double width,bool area,string baseColor,int grid,out double lo,out double hi){
+  lo=hi=0;if(pts==null||pts.Count<2)return "";
+  try{
+   var inv=CultureInfo.InvariantCulture;int n=pts.Count;bool byTime=x1>x0&&x0>0&&times!=null&&times.Count==n;
+   double min=pts.Min(),max=pts.Max();if(baseline>0){min=Math.Min(min,baseline);max=Math.Max(max,baseline);}
+   if(max-min<1e-9){max+=1;min-=1;}double pad=(max-min)*.06;min-=pad;max+=pad;double m=width+1;lo=min;hi=max;
+   Func<int,double> X=i=>m+(w-2*m)*(byTime?(double)(times[i]-x0)/(x1-x0):(double)i/(n-1));
+   Func<double,double> Y=v=>m+(h-2*m)*(max-v)/(max-min);
+   Func<double,string> F=v=>v.ToString("0.#",inv);
+   var line=new System.Text.StringBuilder();
+   for(int i=0;i<n;i++)line.Append(i==0?'M':'L').Append(F(X(i))).Append(',').Append(F(Y(pts[i])));
+   var svg=new System.Text.StringBuilder("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""+w+"\" height=\""+h+"\" viewBox=\"0 0 "+w+" "+h+"\">");
+   for(int k=0;k<=grid&&grid>0;k++)svg.Append("<path d=\"M0,"+F(m+(h-2*m)*k/grid)+"H"+w+"\" stroke=\""+baseColor+"\" stroke-opacity=\".10\" stroke-width=\"1\"/>");
+   if(area)svg.Append("<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\""+stroke+"\" stop-opacity=\".34\"/><stop offset=\"1\" stop-color=\""+stroke+"\" stop-opacity=\"0\"/></linearGradient></defs>")
+    .Append("<path d=\""+line+"L"+F(X(n-1))+","+h+"L"+F(X(0))+","+h+"Z\" fill=\"url(#g)\"/>");
+   if(baseline>0)svg.Append("<path d=\"M"+F(m)+","+F(Y(baseline))+"H"+F(w-m)+"\" stroke=\""+baseColor+"\" stroke-opacity=\".35\" stroke-width=\""+(width>=3?"1.5":"1")+"\" stroke-dasharray=\""+(width>=3?"6 6":"3 3")+"\"/>");
+   svg.Append("<path d=\""+line+"\" fill=\"none\" stroke=\""+stroke+"\" stroke-width=\""+F(width)+"\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/></svg>");
+   string text=svg.ToString(),file=System.IO.Path.Combine(SharedDir("bourse-svg"),Hash(text)+".svg");
+   if(!File.Exists(file))File.WriteAllText(file,text);else File.SetLastWriteTimeUtc(file,DateTime.UtcNow); // kept by the pruning
+   return file;
+  }catch{return "";}
+ }
+ // History for a period: the cached one (stale is set when it should be fetched again).
+ static MarketQuote SeriesMemo(string sym,string range,out bool stale){
+  stale=true;lock(seriesMemo){if(seriesMemo.TryGetValue(sym+"|"+range,out var m)){stale=(DateTime.UtcNow-m.Item2).TotalMinutes>=(range=="5d"?5:15);return m.Item1;}}return null;
+ }
+ void BuildBourseTab(){
+  bourseRows.Clear();bourseOrder.Clear();bourseHero=null;bhInfo=null;bourseShown="";
+  var quotes=CachedMarkets();
+  if(quotes==null||quotes.Count==0){bhInfo=PL("Chargement des cours…",40,120,panelW-80,40,22,pSoft);panelBody.Add(bhInfo);}
+  else{
+   if(!quotes.Any(q=>q.Symbol==bourseSym))bourseSym=quotes[0].Symbol;
+   BuildBourseHero();
+   int y=432,w=panelW-80;
+   for(int i=0;i<quotes.Count;i++){var q=quotes[i];
+    var it=new PanelItem{Kind="quote",Id=q.Symbol,Name=q.Name,Row=i,Col=0,Compact=true};
+    it.Card=new View{Position2D=new Position2D(40,y),Size2D=new Size2D(w,36),CornerRadius=new Vector4(12,12,12,12),BackgroundColor=new Color(0,0,0,0)};
+    it.Card.Add(PL(q.Name,14,0,256,36,18,pWhite));
+    var row=new BourseRow{Spark=new ImageView{Position2D=new Position2D(282,5),Size2D=new Size2D(140,26)}};it.Card.Add(row.Spark);
+    row.Price=PL("",430,0,130,36,18,pWhite);row.Price.HorizontalAlignment=HorizontalAlignment.End;it.Card.Add(row.Price);
+    row.Pill=new View{Position2D=new Position2D(w-126,5),Size2D=new Size2D(112,26),CornerRadius=new Vector4(13,13,13,13)};
+    row.Pct=PL("",0,0,112,26,16,pWhite);row.Pct.HorizontalAlignment=HorizontalAlignment.Center;row.Pill.Add(row.Pct);it.Card.Add(row.Pill);
+    bourseRows[q.Symbol]=row;bourseOrder.Add(q.Symbol);panelBody.Add(it.Card);panelItems.Add(it);
+    y+=38+(bGroupEnd.Contains(q.Symbol)?6:0);}
+   PaintBourseRows(quotes);
+  }
+  if(MarketAge()>60)BourseRefresh();
+ }
+ void BuildBourseHero(){
+  int w=panelW-80,h=304,cw=w-24-24-100;
+  bourseHero=new View{Position2D=new Position2D(40,112),Size2D=new Size2D(w,h),CornerRadius=new Vector4(28,28,28,28),BackgroundColor=pTile};panelBody.Add(bourseHero);
+  bhName=PL("",24,14,300,36,24,pWhite);bourseHero.Add(bhName);
+  bhStatus=PL("",24,48,420,24,15,pSoft);bourseHero.Add(bhStatus);
+  bhChips=new View[6];int cx=w-24-(6*52+5*6);
+  for(int i=0;i<6;i++){var c=new View{Position2D=new Position2D(cx+i*58,18),Size2D=new Size2D(52,30),CornerRadius=new Vector4(15,15,15,15)};
+   var l=PL(bRangeChips[i],0,0,52,30,15,pSoft);l.HorizontalAlignment=HorizontalAlignment.Center;c.Add(l);bourseHero.Add(c);bhChips[i]=c;}
+  bhPrice=PL("",24,78,340,62,50,pWhite);bourseHero.Add(bhPrice);
+  bhChange=PL("",w-24-320,84,320,30,22,pWhite);bhChange.HorizontalAlignment=HorizontalAlignment.End;bourseHero.Add(bhChange);
+  bhPeriod=PL("",w-24-320,114,320,22,15,pSoft);bhPeriod.HorizontalAlignment=HorizontalAlignment.End;bourseHero.Add(bhPeriod);
+  bhChart=new ImageView{Position2D=new Position2D(24,152),Size2D=new Size2D(cw,112)};bourseHero.Add(bhChart);
+  bhHi=PL("",w-24-94,150,94,22,14,pSoft);bhHi.HorizontalAlignment=HorizontalAlignment.End;bourseHero.Add(bhHi);
+  bhLo=PL("",w-24-94,242,94,22,14,pSoft);bhLo.HorizontalAlignment=HorizontalAlignment.End;bourseHero.Add(bhLo);
+  bhFrom=PL("",24,270,250,22,14,pFaint);bourseHero.Add(bhFrom);
+  bhTo=PL("",24+cw-250,270,250,22,14,pFaint);bhTo.HorizontalAlignment=HorizontalAlignment.End;bourseHero.Add(bhTo);
+  bhInfo=PL("",24,152,cw,112,18,pSoft);bhInfo.HorizontalAlignment=HorizontalAlignment.Center;bourseHero.Add(bhInfo);
+  BourseShow(bourseSym,true);
+ }
+ void PaintBourseRows(List<MarketQuote> quotes){
+  string baseColor=pDark?"#FFFFFF":"#000000";
+  foreach(var q in quotes){
+   if(!bourseRows.TryGetValue(q.Symbol,out var r))continue;double p=BPct(q);var c=BColor(p);
+   r.Price.Text=BPrice(q.Symbol,q.Price);r.Pct.Text=BPctText(p);r.Pct.TextColor=c;r.Pill.BackgroundColor=new Color(c.R,c.G,c.B,pDark?.16f:.12f);
+   BSession(q,out long x0,out long x1);string f=ChartFile(q.Points,q.Times,q.Previous,x0,x1,140,26,BHex(p),2,false,baseColor);
+   if(f!=""&&r.Spark.ResourceUrl!=f)r.Spark.ResourceUrl=f;}
+ }
+ // Chart of the focused quote above the list. Today's numbers come from the live quote; longer periods from the history.
+ void BourseShow(string sym,bool force){
+  if(bourseHero==null)return;
+  string rid=bRangeIds[bourseRange],key=sym+"|"+rid;if(!force&&key==bourseShown)return;
+  var live=CachedMarkets()?.FirstOrDefault(x=>x.Symbol==sym);if(live==null)return;
+  bourseSym=sym;bourseShown=key;
+  for(int i=0;i<6;i++){bool a=i==bourseRange;bhChips[i].BackgroundColor=a?(pDark?new Color(1,1,1,.92f):pAccent):new Color(0,0,0,0);
+   if(bhChips[i].GetChildAt(0) is TextLabel cl)cl.TextColor=a?(pDark?new Color(.07f,.08f,.12f,1):new Color(1,1,1,1)):pSoft;}
+  bhName.Text=live.Name;bhPrice.Text=BPrice(sym,live.Price);
+  bhStatus.Text=BStatus(live)+(bourseRange==0&&live.Previous>0?" · veille "+BNum(live.Previous):"");
+  bhPeriod.Text=rangePeriod[rid];
+  var q=live;
+  if(bourseRange>0){
+   var memo=SeriesMemo(sym,rid,out bool stale);
+   if(stale&&!bourseFailedKeys.Contains(key))BourseLoadSeries(sym,rid);
+   if(memo==null){bhChart.ResourceUrl="";bhChange.Text="";bhHi.Text=bhLo.Text=bhFrom.Text=bhTo.Text="";
+    bhInfo.Text=bourseFailedKeys.Contains(key)?"Historique indisponible pour l’instant":"Chargement…";return;}
+   q=memo;
+  }
+  double prev=q.Previous,d=prev>0?live.Price-prev:0,p=prev>0?d/prev*100:0;
+  bhChange.Text=(d>=0?"▲ +":"▼ −")+BNum(Math.Abs(d))+"  ("+BPctText(p)+")";bhChange.TextColor=BColor(p);
+  long x0=0,x1=0;if(bourseRange==0)BSession(q,out x0,out x1);
+  string f=ChartFile(q.Points,q.Times,prev,x0,x1,(int)bhChart.SizeWidth,(int)bhChart.SizeHeight,BHex(p),3,true,pDark?"#FFFFFF":"#000000");
+  bhChart.ResourceUrl=f;bhInfo.Text=f==""?"Pas encore de cours aujourd’hui":"";
+  if(q.Points.Count>1){bhHi.Text=BNum(q.Points.Max());bhLo.Text=BNum(q.Points.Min());}else bhHi.Text=bhLo.Text="";
+  if(q.Times.Count>1){bhFrom.Text=BTime(x0>0?x0:q.Times[0],rid);bhTo.Text=BTime(x1>0?x1:q.Times[q.Times.Count-1],rid);}else bhFrom.Text=bhTo.Text="";
+ }
+ void BourseRange(int d){int r=Math.Max(0,Math.Min(bRangeIds.Length-1,bourseRange+d));if(r==bourseRange)return;bourseRange=r;BourseShow(bourseSym,true);}
+ // ---- quote sheet: stays in the panel; ←/→ choose the period, Back returns to the list ----
+ void OpenBourseDetail(string sym){
+  var live=CachedMarkets()?.FirstOrDefault(x=>x.Symbol==sym);if(live==null)return;
+  while(panelBody.ChildCount>0){var c=panelBody.GetChildAt(0);panelBody.Remove(c);c.Dispose();}
+  panelItems.Clear();bourseRows.Clear();bourseOrder.Clear();bourseHero=null;bhInfo=null;ddChips.Clear();
+  bourseDetail=sym;bourseSym=sym;detailShown="";detailRange=heroToDetail[Math.Max(0,Math.Min(5,bourseRange))];
+  if(panelHint!=null)panelHint.Text="←/→ choisir la période · Retour à la liste";
+  int w=panelW-80;
+  ddName=PL(live.Name,40,104,w,46,32,pWhite);panelBody.Add(ddName);
+  ddSub=PL("",42,148,w,24,16,pSoft);panelBody.Add(ddSub);
+  ddPrice=PL("",40,176,420,74,60,pWhite);panelBody.Add(ddPrice);
+  ddChange=PL("",40+w-360,184,360,32,24,pWhite);ddChange.HorizontalAlignment=HorizontalAlignment.End;panelBody.Add(ddChange);
+  ddPeriod=PL("",40+w-360,218,360,24,16,pSoft);ddPeriod.HorizontalAlignment=HorizontalAlignment.End;panelBody.Add(ddPeriod);
+  // periods
+  string[] chips={"1J","5J","1M","3M","6M",DateTime.Now.Year.ToString(),"1A","5A","Max"};int chw=(w-8*8)/9;
+  for(int i=0;i<chips.Length;i++){var it=new PanelItem{Kind="brange",Id=i.ToString(),Name=chips[i],Row=0,Col=i};
+   it.Card=new View{Position2D=new Position2D(40+i*(chw+8),262),Size2D=new Size2D(chw,42),CornerRadius=new Vector4(21,21,21,21),BackgroundColor=pTile};
+   var l=PL(chips[i],0,0,chw,42,17,pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;it.Card.Add(l);
+   panelBody.Add(it.Card);panelItems.Add(it);ddChips.Add(it.Card);}
+  // chart with its value scale on the right and dates under it
+  int cy=326,cw=w-86,ch=270;
+  ddChart=new ImageView{Position2D=new Position2D(40,cy),Size2D=new Size2D(cw,ch)};panelBody.Add(ddChart);
+  for(int k=0;k<4;k++){ddGrid[k]=PL("",40+cw+8,cy+3+(ch-8)*k/3-11,78,22,14,pSoft);panelBody.Add(ddGrid[k]);}
+  for(int k=0;k<4;k++){int lx=k==0?40:k==3?40+cw-140:40+cw*k/3-70;ddX[k]=PL("",lx,cy+ch+6,140,22,14,pFaint);
+   ddX[k].HorizontalAlignment=k==0?HorizontalAlignment.Begin:k==3?HorizontalAlignment.End:HorizontalAlignment.Center;panelBody.Add(ddX[k]);}
+  ddInfo=PL("",40,cy,cw,ch,19,pSoft);ddInfo.HorizontalAlignment=HorizontalAlignment.Center;panelBody.Add(ddInfo);
+  // key figures
+  string[] names={"Ouverture","Clôture veille","Plus haut du jour","Plus bas du jour","Plus haut 52 sem.","Plus bas 52 sem.","Volume","Place"};
+  int sw=(w-12)/2,sy=cy+ch+40;
+  for(int i=0;i<8;i++){var c=new View{Position2D=new Position2D(40+(i%2)*(sw+12),sy+(i/2)*50),Size2D=new Size2D(sw,42),CornerRadius=new Vector4(14,14,14,14),BackgroundColor=pTile};
+   c.Add(PL(names[i],16,0,sw/2,42,16,pSoft));ddStat[i]=PL("",sw/2,0,sw/2-16,42,18,pWhite);ddStat[i].HorizontalAlignment=HorizontalAlignment.End;c.Add(ddStat[i]);panelBody.Add(c);}
+  // performance
+  string[] perf={"1 semaine","1 mois","6 mois","1 an"};int pw=(w-3*10)/4,py=sy+4*50+8;
+  for(int i=0;i<4;i++){var c=new View{Position2D=new Position2D(40+i*(pw+10),py),Size2D=new Size2D(pw,64),CornerRadius=new Vector4(16,16,16,16),BackgroundColor=pTile};
+   var a=PL(perf[i],0,6,pw,22,14,pSoft);a.HorizontalAlignment=HorizontalAlignment.Center;c.Add(a);
+   ddPerf[i]=PL("…",0,28,pw,30,21,pWhite);ddPerf[i].HorizontalAlignment=HorizontalAlignment.Center;c.Add(ddPerf[i]);panelBody.Add(c);}
+  panelSel=detailRange;PaintPanel(); // focusing the period chip draws the sheet
+ }
+ void CloseBourseDetail(){
+  string sym=bourseDetail;bourseDetail=null;ddChart=null;
+  BuildPanelTab(false);
+  int j=panelItems.FindIndex(x=>x.Kind=="quote"&&x.Id==sym);if(j>=0){panelSel=j;PaintPanel();}
+ }
+ void DetailShow(bool force){
+  string sym=bourseDetail;if(sym==null||ddChart==null)return;
+  string rid=dRangeIds[detailRange],key=sym+"|"+rid;if(!force&&key==detailShown)return;
+  var live=CachedMarkets()?.FirstOrDefault(x=>x.Symbol==sym);if(live==null)return;
+  detailShown=key;
+  for(int i=0;i<ddChips.Count;i++){bool a=i==detailRange;ddChips[i].BackgroundColor=a?(pDark?new Color(1,1,1,.92f):pAccent):pTile;
+   if(ddChips[i].GetChildAt(0) is TextLabel cl)cl.TextColor=a?(pDark?new Color(.07f,.08f,.12f,1):new Color(1,1,1,1)):pWhite;}
+  ddPrice.Text=BPrice(sym,live.Price);
+  ddSub.Text=string.Join(" · ",new[]{live.Exchange,live.Currency,BStatus(live)}.Where(x=>!string.IsNullOrEmpty(x)));
+  ddPeriod.Text=rangePeriod[rid];
+  Func<double,string> V=v=>v>0?BNum(v):"—";
+  ddStat[0].Text=V(live.Open);ddStat[1].Text=V(live.Previous);ddStat[2].Text=V(live.DayHigh);ddStat[3].Text=V(live.DayLow);
+  ddStat[4].Text=V(live.YearHigh);ddStat[5].Text=V(live.YearLow);ddStat[6].Text=BVol(live.Volume);ddStat[7].Text=live.Exchange!=""?live.Exchange:"—";
+  // performance from a year of daily closes: the close just before each window against the live price
+  var year=SeriesMemo(sym,"1y",out bool yStale);if(yStale&&!bourseFailedKeys.Contains(sym+"|1y"))BourseLoadSeries(sym,"1y");
+  int[] days={7,30,182,365};
+  for(int i=0;i<4;i++){
+   if(year==null||year.Points.Count<2||year.Times.Count!=year.Points.Count){ddPerf[i].Text=bourseFailedKeys.Contains(sym+"|1y")?"—":"…";ddPerf[i].TextColor=pWhite;continue;}
+   long cut=DateTimeOffset.UtcNow.AddDays(-days[i]).ToUnixTimeSeconds();int j=year.Times.FindIndex(t=>t>=cut);
+   double b=j>0?year.Points[j-1]:year.Previous>0?year.Previous:year.Points[0];
+   if(j<0||b<=0){ddPerf[i].Text="—";ddPerf[i].TextColor=pWhite;continue;}
+   double pp=(live.Price-b)/b*100;ddPerf[i].Text=BPctText(pp);ddPerf[i].TextColor=BColor(pp);}
+  var q=live;
+  if(rid!="1d"){
+   var memo=SeriesMemo(sym,rid,out bool stale);
+   if(stale&&!bourseFailedKeys.Contains(key))BourseLoadSeries(sym,rid);
+   if(memo==null){ddChart.ResourceUrl="";ddChange.Text="";foreach(var g in ddGrid)g.Text="";foreach(var x in ddX)x.Text="";
+    ddInfo.Text=bourseFailedKeys.Contains(key)?"Historique indisponible pour l’instant":"Chargement…";return;}
+   q=memo;
+  }
+  double prev=q.Previous,d=prev>0?live.Price-prev:0,p=prev>0?d/prev*100:0;
+  ddChange.Text=(d>=0?"▲ +":"▼ −")+BNum(Math.Abs(d))+"  ("+BPctText(p)+")";ddChange.TextColor=BColor(p);
+  long x0=0,x1=0;if(rid=="1d")BSession(q,out x0,out x1);
+  string f=ChartFile(q.Points,q.Times,prev,x0,x1,(int)ddChart.SizeWidth,(int)ddChart.SizeHeight,BHex(p),3,true,pDark?"#FFFFFF":"#000000",3,out double lo,out double hi);
+  ddChart.ResourceUrl=f;ddInfo.Text=f==""?"Pas encore de cours aujourd’hui":"";
+  for(int k=0;k<4;k++)ddGrid[k].Text=f==""?"":BNum(hi-(hi-lo)*k/3);
+  int n=q.Times.Count;
+  for(int k=0;k<4;k++){
+   if(f==""||n<2){ddX[k].Text="";continue;}
+   long t=x1>x0&&x0>0?x0+(x1-x0)*k/3:q.Times[(int)Math.Round((n-1)*k/3.0)];
+   ddX[k].Text=BTime(t,rid);}
+ }
+ void BourseLoadSeries(string sym,string rid){
+  string key=sym+"|"+rid;if(!bourseLoadingKeys.Add(key))return;
+  Task.Run(()=>{var q=FetchSeries(sym,rid);
+   panelUi.Enqueue(()=>{bourseLoadingKeys.Remove(key);if(q==null)bourseFailedKeys.Add(key);else bourseFailedKeys.Remove(key);
+    if(panelWin==null||panelTab!=tabBourse||panelLamp!=null)return;
+    if(bourseDetail==sym)DetailShow(true);else if(bourseDetail==null&&bourseShown==sym+"|"+bRangeIds[bourseRange])BourseShow(sym,true);});});
+ }
+ // Fresh quotes every minute while the tab is open; rows, chart and sheet are updated in place.
+ void BourseTick(){if(!bourseLoading&&MarketAge()>60&&(DateTime.UtcNow-bourseAsked).TotalSeconds>30)BourseRefresh();}
+ void BourseRefresh(){
+  if(bourseLoading)return;bourseLoading=true;bourseAsked=DateTime.UtcNow;
+  Task.Run(()=>{List<MarketQuote> l=null;try{l=FetchMarkets();}catch{}
+   panelUi.Enqueue(()=>{bourseLoading=false;bourseFailedKeys.Clear();
+    if(panelWin==null||panelTab!=tabBourse||panelLamp!=null)return;
+    if(bourseDetail!=null){DetailShow(true);return;}
+    if(l==null||l.Count==0){if(bourseRows.Count==0&&bhInfo!=null)bhInfo.Text="Cours indisponibles pour l’instant.";return;}
+    if(!l.Select(x=>x.Symbol).SequenceEqual(bourseOrder)){RebuildBourse();return;}
+    PaintBourseRows(l);BourseShow(bourseSym,true);PruneDir(SharedDir("bourse-svg"),new HashSet<string>(),60);});});
+ }
+ void RebuildBourse(){
+  bool onTab=panelSel<0||panelSel>=panelItems.Count||panelItems[panelSel].Kind!="quote";string sym=bourseSym;
+  BuildPanelTab(onTab); // with focus off the tab row this first focuses the top quote, so the shown one is restored below
+  if(!onTab){int j=panelItems.FindIndex(x=>x.Kind=="quote"&&x.Id==sym);if(j>=0){panelSel=j;PaintPanel();}}
+ }
  // Weather icon drawn with shapes, like BelAir OS Home (emoji clouds vanish on light tiles, fog renders as a picture).
  static View WxIcon(int code,int x,int y,int size){
   float f=size/78f;var icon=new View{Position2D=new Position2D(x,y),Size2D=new Size2D(size,size)};
@@ -658,7 +1089,7 @@ public sealed class QuickLaunch : NUIApplication {
   try{
    if(panelWin!=null){IntPtr hnd=NativeWindow(panelWin);if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)ecore_wl2_window_keygrab_unset(hnd,k,0,0);panelWin.Hide();panelWin.Dispose();}
   }catch{}
-  EndHold();panelShown=false;panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
+  EndHold();panelShown=false;panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelHint=null;bourseRows.Clear();bourseHero=null;bourseDetail=null;ddChart=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
   if(panelHeld){panelHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
   Tlog("panel closed");
   var t=new Tizen.NUI.Timer(1500);t.Tick+=(o,e)=>{if(panelWin==null)TrimMemory();return false;};t.Start();
@@ -668,6 +1099,8 @@ public sealed class QuickLaunch : NUIApplication {
    it.Card.BorderlineWidth=f?3:0;it.Card.BorderlineColor=pFocus;
    if(it.Compact){it.Card.BackgroundColor=f?(pDark?new Color(1,1,1,.14f):new Color(0,0,0,.06f)):new Color(0,0,0,0);it.Card.Scale=new Vector3(1,1,1);continue;}
    it.Card.Scale=f?new Vector3(1.05f,1.05f,1):new Vector3(1,1,1);if(f)it.Card.RaiseToTop();}
+  if(panelTab==tabBourse&&panelLamp==null&&panelSel>=0&&panelSel<panelItems.Count){var fi=panelItems[panelSel];
+   if(fi.Kind=="quote")BourseShow(fi.Id,false);else if(fi.Kind=="brange"&&bourseDetail!=null){detailRange=int.Parse(fi.Id);DetailShow(false);}}
  }
  // OK on a room row: a short press opens the device's sheet, a long press (over 0.5 s) switches it directly.
  Tizen.NUI.Timer panelHold;PanelItem holdItem;bool holdFired;
@@ -714,10 +1147,13 @@ public sealed class QuickLaunch : NUIApplication {
   if(e.Key.State!=Key.StateType.Down)return;
   panelLastKey=DateTime.UtcNow;
   if((k=="Return"||k=="KP_Enter")&&holdItem!=null)return; // key repeat while held
-  if(k=="XF86Back"||k=="XF86Exit"){if(panelLamp!=null)CloseLampSheet();else ClosePanel();return;}
+  if(k=="XF86Back"||k=="XF86Exit"){if(bourseDetail!=null)CloseBourseDetail();else if(panelLamp!=null)CloseLampSheet();else ClosePanel();return;}
   if(panelItems.Count==0)return;var cur=panelItems[Math.Max(0,Math.Min(panelSel,panelItems.Count-1))];
   if(cur.Kind=="tab"&&panelLamp==null&&(k=="Left"||k=="Right")){int t=panelTab+(k=="Left"?-1:1);if(t>=0&&t<panelTabs.Length){panelTab=t;BuildPanelTab(true);}return;}
   if(cur.Kind.StartsWith("slider:")&&(k=="Left"||k=="Right")){PanelSlider(cur,k=="Left"?-1:1);return;}
+  if(cur.Kind=="quote"&&(k=="Left"||k=="Right")){BourseRange(k=="Left"?-1:1);return;}
+  if(cur.Kind=="quote"&&(k=="Return"||k=="KP_Enter")){OpenBourseDetail(cur.Id);return;}
+  if(cur.Kind=="brange"&&(k=="Return"||k=="KP_Enter"))return;
   if(cur.Y>=0&&(k=="Up"||k=="Down"||k=="Left"||k=="Right")){
    PanelItem best=null;
    if(k=="Up"||k=="Down"){bool up=k=="Up";
@@ -728,6 +1164,7 @@ public sealed class QuickLaunch : NUIApplication {
    else{int c=cur.Col+(k=="Left"?-1:1);best=panelItems.Where(x=>x.Y>=0&&x.Col==c).OrderBy(x=>Math.Abs(x.Y-cur.Y)).FirstOrDefault();}
    if(best!=null){panelSel=panelItems.IndexOf(best);PaintPanel();}return;
   }
+  if(cur.Kind=="tab"&&k=="Down"&&panelTab==tabBourse){int j=panelItems.FindIndex(x=>x.Kind=="quote"&&x.Id==bourseSym);if(j>=0){panelSel=j;PaintPanel();return;}}
   if(cur.Kind=="tab"&&k=="Down"&&panelTab==0&&panelLamp==null){var first=panelItems.Where(x=>x.Y>=0).OrderBy(x=>x.Y).ThenBy(x=>x.Col).FirstOrDefault();if(first!=null){panelSel=panelItems.IndexOf(first);PaintPanel();}return;}
   if(k=="Left"||k=="Right"){int d=k=="Left"?-1:1;int j=panelItems.FindIndex(x=>x.Row==cur.Row&&x.Col==cur.Col+d);if(j>=0){panelSel=j;PaintPanel();}return;}
   if(k=="Up"||k=="Down"){int r=cur.Row+(k=="Up"?-1:1);var rowItems=panelItems.Where(x=>x.Row==r).ToList();
@@ -978,7 +1415,7 @@ public sealed class QuickLaunch : NUIApplication {
  static Dictionary<string,string> ParseRemap(string text){
   var d=new Dictionary<string,string>();
   foreach(var line in (text??"").Split('\n')){int i=line.IndexOf('=');if(i<=0)continue;string k=line.Substring(0,i).Trim(),v=line.Substring(i+1).Trim();
-   if(Regex.IsMatch(k,@"^XF86[A-Za-z0-9]+$")&&Regex.IsMatch(v,@"^(none|home|panel|backlight|src:\d{1,3}|app:[A-Za-z0-9._-]+|atv:[^=;\n]{1,60})$"))d[k]=v;}
+   if(Regex.IsMatch(k,@"^XF86[A-Za-z0-9]+$")&&Regex.IsMatch(v,@"^(none|home|panel|backlight|assist|src:\d{1,3}|app:[A-Za-z0-9._-]+|atv:[^=;\n]{1,60})$"))d[k]=v;}
   return d;
  }
  void LoadRemap(){try{string f=RemapFile();if(File.Exists(f)){remap.Clear();foreach(var kv in ParseRemap(File.ReadAllText(f)))remap[kv.Key]=kv.Value;}}catch(Exception x){Tlog("remap load "+x.GetType().Name);}}
@@ -1021,6 +1458,7 @@ public sealed class QuickLaunch : NUIApplication {
    if(act=="panel"){self?.TogglePanel(0);return;}
    if(act=="home"){LaunchApp("com.samsung.tv.bixby-promotion");return;}
    if(act=="backlight"){ToggleBacklight();return;}
+   if(act=="assist"){self?.Assist();return;}
    if(act.StartsWith("app:")){LaunchApp(act.Substring(4));return;}
    if(act.StartsWith("src:")){int r=connect_source(int.Parse(act.Substring(4)));Tlog("remap source rc="+r);if(r>=0)LaunchApp("org.tizen.tv-viewer");return;}
    if(act.StartsWith("atv:")){
@@ -2369,18 +2807,25 @@ public sealed class QuickLaunch : NUIApplication {
   felixRooms=list;return list;
  }
  static DateTime felixForced=DateTime.MinValue;
+ // The map entity is renamed by the Roborock integration (firmware update 2026-12: image.felix_map_0 became
+ // image.salon_felix_bel_air, named after the map), so it is looked up: an available "Félix …" image, the selected map first.
+ static volatile string felixMap="image.salon_felix_bel_air"; // current name, used until the first lookup
  static string FetchFelixJson(bool live){
   // While Félix works, ask Home Assistant to re-read the robot (at most every 16 s) so the map follows him closely.
-  if(live&&(DateTime.UtcNow-felixForced).TotalSeconds>=16){felixForced=DateTime.UtcNow;HaPost("/api/services/homeassistant/update_entity","{\"entity_id\":[\"vacuum.felix\",\"image.felix_map_0\"]}");System.Threading.Thread.Sleep(1500);}
+  if(live&&(DateTime.UtcNow-felixForced).TotalSeconds>=16){felixForced=DateTime.UtcNow;HaPost("/api/services/homeassistant/update_entity","{\"entity_id\":[\"vacuum.felix\",\""+felixMap+"\"]}");System.Threading.Thread.Sleep(1500);}
   var all=HaAllStates();if(all==null)return null;
-  var states=new Dictionary<string,string>();var buttons=new List<string[]>();string stamp="";
+  var states=new Dictionary<string,string>();var buttons=new List<string[]>();string stamp="",selected="";var maps=new List<string[]>();
   try{using(var doc=all)foreach(var s in doc.RootElement.EnumerateArray()){
    string id=Str(s,"entity_id");
-   if(id=="image.felix_map_0")stamp=Str(s,"state");
+   if(id.StartsWith("image.")){string st=Str(s,"state"),name=s.TryGetProperty("attributes",out var at)?Str(at,"friendly_name"):"";
+    if(name.StartsWith("Félix")&&st!=""&&st!="unavailable"&&st!="unknown")maps.Add(new[]{id,name,st});}
+   else if(id=="select.felix_carte_selectionnee")selected=Str(s,"state").Trim();
    else if(id.StartsWith("button.felix_")){string name=Str(s.GetProperty("attributes"),"friendly_name");if(name.StartsWith("Félix "))name=name.Substring(6);buttons.Add(new[]{id,name});}
    else if(id=="vacuum.felix"||id.StartsWith("sensor.felix_")||id.StartsWith("binary_sensor.felix_"))states[id]=Str(s,"state");
   }}catch{return null;}
-  string map=stamp==""?"":HaImage("/api/image_proxy/image.felix_map_0","felix","map-"+Hash(stamp));
+  var pick=maps.FirstOrDefault(m=>selected!=""&&m[1].Contains(selected))??maps.FirstOrDefault(m=>m[0]==felixMap)??maps.FirstOrDefault();
+  if(pick!=null){if(felixMap!=pick[0])Tlog("felix map "+pick[0]);felixMap=pick[0];stamp=pick[2];}
+  string map=stamp==""?"":HaImage("/api/image_proxy/"+felixMap,"felix","map-"+Hash(felixMap+stamp));
   PruneDir(SharedDir("felix"),new HashSet<string>{System.IO.Path.GetFileName(map)},2);
   return JsonSerializer.Serialize(new{Map=map,Stamp=stamp,States=states,Buttons=buttons,Rooms=FelixRooms()});
  }
@@ -2418,6 +2863,11 @@ public sealed class QuickLaunch : NUIApplication {
       var quote=new MarketQuote{Symbol=symbol[0],Name=symbol[1],Price=meta.GetProperty("regularMarketPrice").GetDouble()};
       if(meta.TryGetProperty("chartPreviousClose",out var previous)&&previous.ValueKind==JsonValueKind.Number)quote.Previous=previous.GetDouble();
       if(meta.TryGetProperty("regularMarketTime",out var time)&&time.ValueKind==JsonValueKind.Number)quote.Time=time.GetInt64();
+      double Num(string k){return meta.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Number?v.GetDouble():0;}
+      quote.DayHigh=Num("regularMarketDayHigh");quote.DayLow=Num("regularMarketDayLow");quote.YearHigh=Num("fiftyTwoWeekHigh");quote.YearLow=Num("fiftyTwoWeekLow");quote.Volume=Num("regularMarketVolume");
+      quote.Exchange=meta.TryGetProperty("fullExchangeName",out var ex)&&ex.ValueKind==JsonValueKind.String?ex.GetString()??"":"";quote.Currency=meta.TryGetProperty("currency",out var cu)&&cu.ValueKind==JsonValueKind.String?cu.GetString()??"":"";
+      try{foreach(var o in result.GetProperty("indicators").GetProperty("quote")[0].GetProperty("open").EnumerateArray())if(o.ValueKind==JsonValueKind.Number){quote.Open=o.GetDouble();break;}}catch{}
+      if(meta.TryGetProperty("currentTradingPeriod",out var period)&&period.TryGetProperty("regular",out var regular)&&regular.TryGetProperty("start",out var rs)&&regular.TryGetProperty("end",out var re)&&rs.ValueKind==JsonValueKind.Number&&re.ValueKind==JsonValueKind.Number){quote.Start=rs.GetInt64();quote.End=re.GetInt64();}
       if(result.TryGetProperty("indicators",out var indicators)){
        var closes=indicators.GetProperty("quote")[0].GetProperty("close");bool hasTimes=result.TryGetProperty("timestamp",out var stamps)&&stamps.GetArrayLength()==closes.GetArrayLength();
        for(int i=0;i<closes.GetArrayLength();i++)if(closes[i].ValueKind==JsonValueKind.Number){quote.Points.Add(Math.Round(closes[i].GetDouble(),5));if(hasTimes)quote.Times.Add(stamps[i].GetInt64());}
@@ -2429,25 +2879,49 @@ public sealed class QuickLaunch : NUIApplication {
    Task.WaitAll(tasks);
    foreach(var task in tasks)if(task.Result!=null)list.Add(task.Result); // keeps the order above
   }}catch{}
+  if(list.Count>0){lock(marketLock){if(marketCache!=null&&list.Count<symbols.Length)list=symbols.Select(sy=>list.FirstOrDefault(x=>x.Symbol==sy[0])??marketCache.FirstOrDefault(x=>x.Symbol==sy[0])).Where(x=>x!=null).ToList();marketCache=list;marketAt=DateTime.UtcNow;}
+   try{string f=System.IO.Path.Combine(SharedDir("bourse"),"quotes.json");File.WriteAllText(f+".part",JsonSerializer.Serialize(list,new JsonSerializerOptions{IncludeFields=true}));File.Move(f+".part",f,true);}catch{}}
   return list;
  }
+ // Last quotes for the panel: memory first, then the copy on disk (shown at once while fresh ones load).
+ static readonly object marketLock=new object();static List<MarketQuote> marketCache;static DateTime marketAt=DateTime.MinValue;
+ static List<MarketQuote> CachedMarkets(){
+  lock(marketLock){if(marketCache!=null)return marketCache;}
+  try{var l=JsonSerializer.Deserialize<List<MarketQuote>>(File.ReadAllText(System.IO.Path.Combine(SharedDir("bourse"),"quotes.json")),new JsonSerializerOptions{IncludeFields=true});
+   if(l!=null&&l.Count>0)lock(marketLock){if(marketCache==null){marketCache=l;marketAt=DateTime.MinValue;}return marketCache;}}catch{}
+  return null;
+ }
+ static double MarketAge(){lock(marketLock)return (DateTime.UtcNow-marketAt).TotalSeconds;}
  // ---- price history for the chart scales: "SYMBOL|range" with range 5d, 1mo, 6mo, 1y or max ----
- static readonly Dictionary<string,string> seriesInterval=new Dictionary<string,string>{{"1d","5m"},{"5d","30m"},{"1mo","60m"},{"6mo","1d"},{"1y","1d"},{"max","1mo"}};
+ static readonly Dictionary<string,string> seriesInterval=new Dictionary<string,string>{{"1d","5m"},{"5d","30m"},{"1mo","60m"},{"3mo","1d"},{"6mo","1d"},{"ytd","1d"},{"1y","1d"},{"5y","1wk"},{"max","1mo"}};
  static readonly HashSet<string> seriesSymbols=new HashSet<string>{"^FCHI","^STOXX50E","^GSPC","QQQ","NVDA","AMD","MU","SNDK","GOOGL","AAPL","GC=F","HG=F","EURUSD=X"};
+ static readonly Dictionary<string,Tuple<MarketQuote,DateTime>> seriesMemo=new Dictionary<string,Tuple<MarketQuote,DateTime>>();
  static string FetchSeriesJson(string request){
   var parts=request.Split('|');if(parts.Length!=2||!seriesSymbols.Contains(parts[0])||!seriesInterval.ContainsKey(parts[1]))return null;
+  var q=FetchSeries(parts[0],parts[1]);
+  return JsonSerializer.Serialize(new{Symbol=parts[0],Range=parts[1],Price=q?.Price??0.0,Previous=q?.Previous??0.0,Points=(IEnumerable<double>)q?.Points??new double[0],Times=(IEnumerable<long>)q?.Times??new long[0]});
+ }
+ // History of one quote for a scale (kept 5 minutes for the week, 15 for longer scales); null when Yahoo fails.
+ static MarketQuote FetchSeries(string symbol,string range){
+  if(!seriesSymbols.Contains(symbol)||!seriesInterval.ContainsKey(range))return null;
+  string key=symbol+"|"+range;
+  lock(seriesMemo){if(seriesMemo.TryGetValue(key,out var memo)&&(DateTime.UtcNow-memo.Item2).TotalMinutes<(range=="5d"?5:15))return memo.Item1;}
   try{using(var client=WebClient(12)){
-   string json=client.GetStringAsync("https://query1.finance.yahoo.com/v8/finance/chart/"+Uri.EscapeDataString(parts[0])+"?range="+parts[1]+"&interval="+seriesInterval[parts[1]]).GetAwaiter().GetResult();
+   string json=client.GetStringAsync("https://query1.finance.yahoo.com/v8/finance/chart/"+Uri.EscapeDataString(symbol)+"?range="+range+"&interval="+seriesInterval[range]).GetAwaiter().GetResult();
    using(var doc=JsonDocument.Parse(json)){
     var result=doc.RootElement.GetProperty("chart").GetProperty("result")[0];var meta=result.GetProperty("meta");
     var points=new List<double>();var times=new List<long>();
     var closes=result.GetProperty("indicators").GetProperty("quote")[0].GetProperty("close");bool hasTimes=result.TryGetProperty("timestamp",out var stamps)&&stamps.GetArrayLength()==closes.GetArrayLength();
     for(int i=0;i<closes.GetArrayLength();i++)if(closes[i].ValueKind==JsonValueKind.Number&&hasTimes){points.Add(Math.Round(closes[i].GetDouble(),5));times.Add(stamps[i].GetInt64());}
     double previous=meta.TryGetProperty("chartPreviousClose",out var pc)&&pc.ValueKind==JsonValueKind.Number?pc.GetDouble():points.Count>0?points[0]:0;
-    if(parts[1]=="max"&&points.Count>0)previous=points[0];
-    return JsonSerializer.Serialize(new{Symbol=parts[0],Range=parts[1],Price=meta.GetProperty("regularMarketPrice").GetDouble(),Previous=previous,Points=points,Times=times});
+    if(range=="max"&&points.Count>0)previous=points[0];
+    var q=new MarketQuote{Symbol=symbol,Price=meta.GetProperty("regularMarketPrice").GetDouble(),Previous=previous,Points=points,Times=times};
+    if(meta.TryGetProperty("regularMarketTime",out var rt)&&rt.ValueKind==JsonValueKind.Number)q.Time=rt.GetInt64();
+    if(points.Count<2)return null;
+    lock(seriesMemo){if(seriesMemo.Count>40)seriesMemo.Clear();seriesMemo[key]=Tuple.Create(q,DateTime.UtcNow);}
+    return q;
    }
-  }}catch{return JsonSerializer.Serialize(new{Symbol=parts[0],Range=parts[1],Price=0.0,Previous=0.0,Points=new double[0],Times=new long[0]});}
+  }}catch{return null;}
  }
  // ---- "Le saviez-vous ?" anecdotes from French Wikipedia: today's plus last year's archive, cached a day in the shared folder ----
  static List<string> WikiAnecdotes(HttpClient client,string page){
