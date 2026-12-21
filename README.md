@@ -1,6 +1,6 @@
 # BelAir OS
 
-**BelAir OS** est un launcher sur mesure pour une TV **Samsung S95H (Tizen 9)** rootée : il remplace l'accueil Samsung par une interface rapide, en français, qui réunit la TV, l'Apple TV, Plex, la maison connectée (Home Assistant), les transports, la météo, l'actualité, la bourse et l'électricité. Un **Centre de contrôle** façon Apple TV, des **raccourcis de télécommande**, des **interrupteurs vie privée** et un **garde-fou contre les mises à niveau Samsung** complètent l'ensemble.
+**BelAir OS** est un launcher sur mesure pour une TV **Samsung S95H (Tizen 10)** rootée : il remplace l'accueil Samsung par une interface rapide, en français, qui réunit la TV, l'Apple TV, Plex, la maison connectée (Home Assistant), les transports, la météo, l'actualité, la bourse, l'électricité et les recettes de la maison. Un **Centre de contrôle** façon Apple TV, un **panneau rapide** par-dessus n'importe quelle source, un **assistant vocal** 100 % local, des **raccourcis de télécommande**, des **interrupteurs vie privée** et un **garde-fou contre les mises à niveau Samsung** complètent l'ensemble.
 
 Il est construit sur [Quiet Tizen](docs/quiet-tizen.md) (launcher natif NUI/C#, outils de nettoyage et de restauration) et en garde les principes : tout est réversible, rien ne tourne en root en permanence, et la TV reste une TV (HDMI, son, réseau, Bluetooth intacts).
 
@@ -12,6 +12,9 @@ Il est construit sur [Quiet Tizen](docs/quiet-tizen.md) (launcher natif NUI/C#, 
 
 - [Pages](#pages)
 - [Centre de contrôle](#centre-de-contrôle)
+- [Panneau rapide](#panneau-rapide)
+- [Assistant vocal](#assistant-vocal)
+- [Recettes](#recettes)
 - [Actualités](#actualités)
 - [Maison connectée](#maison-connectée)
 - [Divertissement](#divertissement)
@@ -32,6 +35,7 @@ Il est construit sur [Quiet Tizen](docs/quiet-tizen.md) (launcher natif NUI/C#, 
 | **Applis** | Toutes les applis installées, avec leurs vraies icônes, triées par usage |
 | **Plex** | Ce qui joue sur l'Apple TV, « Reprendre » (Continuer à regarder, À suivre) et « Ajoutés récemment », lancement direct dans Plex |
 | **Maison** | Scènes, volets (remplissage selon l'ouverture), lumières façon Centre de contrôle, lampes Govee avec scènes, mode cinéma automatique |
+| **Recettes** | Le livre de recettes de la maison : grille de photos, puis la recette en grand (ingrédients, puis une étape par page) |
 | **Félix** | Robot aspirateur : carte en direct, état, entretien, nettoyage par pièce et programmes |
 | **Vélos** | Les 4 stations Vélib' les plus proches (vélos mécaniques, électriques, places) et les Lime disponibles sur un plan des rues (Plan IGN) centré sur le domicile ; les flèches parcourent le plan (autonomie de chaque Lime) |
 | **Localiser** | Protégée par un code PIN : les appareils et objets de Localiser (intégration iCloud de Home Assistant) avec lieu, distance, batterie et dernière localisation, sur un plan des rues ; OK centre la carte sur un appareil, un appui long le fait sonner après confirmation |
@@ -48,6 +52,46 @@ Le bouton réglages, en haut à droite, ouvre un panneau qui glisse depuis la dr
 - **Curseurs** volume et luminosité, réglés avec ←/→ et mis à jour en direct.
 - **Interrupteurs** : son, mode jeu, minuterie, thème (auto, clair, sombre), écran de veille.
 - **Raccourcis** vers le mode d'image, le rétroéclairage, la [Configuration](#télécommande-et-vie-privée), les pages **Réglages** et **Système**, les paramètres Samsung et le réseau.
+
+## Panneau rapide
+
+Un raccourci de la télécommande (action « Panneau Maison » dans la [Configuration](#télécommande-et-vie-privée)) ouvre en haut à droite un panneau **par-dessus n'importe quelle source**, Apple TV comprise : verre translucide avec flou de l'image derrière, heure et date, et six onglets parcourus avec ←/→. Pendant qu'il est ouvert, il ne garde que les flèches, OK et Retour ; il se ferme tout seul après un moment sans touche. Le bouton réglages de l'accueil l'ouvre directement sur Réglages.
+
+| | |
+|---|---|
+| ![Panneau · Maison](docs/screenshots/panneau-maison.jpg) **Maison** — scènes (dont « Tamisé »), pièces en cartes avec leurs lampes et volets, interrupteur par pièce ; OK long allume ou éteint. | ![Panneau · Métro](docs/screenshots/panneau-metro.jpg) **Métro** — prochains passages à Bel-Air dans les deux sens. |
+| ![Panneau · Météo](docs/screenshots/panneau-meteo.jpg) **Météo** — maintenant, min/max et prochaines heures. | ![Panneau · Bourse](docs/screenshots/panneau-bourse.jpg) **Bourse** — les cours suivis, avec une fiche détaillée et ses périodes. |
+| ![Panneau · Recettes](docs/screenshots/panneau-recettes.jpg) **Recettes** — le livre de recettes en liste avec photos. | ![Panneau · Réglages](docs/screenshots/panneau-reglages.jpg) **Réglages** — volume, luminosité, son, mode jeu, minuterie et raccourcis vers les pages de BelAir OS. |
+
+Choisir une recette **élargit le panneau** (1400 px) pour la suivre depuis la cuisine sans quitter le film : photo et infos à gauche, les ingrédients d'abord, puis une grande étape par page ; ◀ ▶ pour avancer ou reculer, Retour pour revenir à la liste.
+
+| | |
+|---|---|
+| ![Recette dans le panneau · ingrédients](docs/screenshots/panneau-recette-ingredients.jpg) | ![Recette dans le panneau · étape](docs/screenshots/panneau-recette.jpg) |
+
+## Assistant vocal
+
+Le bouton micro de la télécommande se tient enfoncé comme un talkie-walkie. Le son part vers un Mac de la maison : **Whisper** le transcrit et **Qwen** (via Ollama) répond, **sans aucun service cloud** ; si le Mac est en veille, la carte le dit. La réponse s'écrit au fil de l'eau dans une carte en haut de l'écran, par-dessus n'importe quelle source.
+
+- **Météo** du jour, de demain, du week-end ou de la semaine, ici ou dans n'importe quelle ville.
+- **Métro** : prochains passages, et **itinéraires** depuis Bel-Air (ou entre deux lieux) avec heures de départ et d'arrivée, correspondances et plan du trajet.
+- **Films et séries** : suggestions avec affiches, **note IMDb**, plateformes de streaming françaises et disponibilité dans **Plex** ; le bandeau défile avec ◀ ▶ et OK ouvre un menu des applis qui l'ont. Netflix s'ouvre simplement (l'appli ignore les liens directs depuis 2025).
+- **Apple TV** : « mets YouTube », « cherche … sur YouTube ».
+- **[Recettes](#recettes)** : « la recette du chili », « qu'est-ce qu'on mange ce soir ? ».
+- Et aussi : maison (lumières, températures), programme télé, actualités, football, Wikipédia, agenda, minuteurs, volume et entrées de la TV, recherche web.
+- **Mémoire** : les questions des 15 dernières minutes (« et demain ? », « et à Lyon ? ») et les notes « Souviens-toi que… ».
+
+Une fois un film ou une recette choisi, la carte se réduit en vignette en haut à droite et y reste (jusqu'à « Fermer ») ; la touche IA la rouvre.
+
+## Recettes
+
+L'onglet **Recettes** affiche le livre de recettes de la maison (un site perso, lu avec une clé en lecture seule configurée uniquement sur la TV dans `config/cuisine.txt`) : une grille de photos, puis la recette en grand, les ingrédients en colonnes puis une étape par page en gros caractères, avec un aperçu de l'étape suivante (« Ensuite »). ◀ ▶ tournent les pages, Retour revient à la grille. Les mêmes recettes s'ouvrent depuis le [panneau](#panneau-rapide) et l'[assistant](#assistant-vocal).
+
+![Recettes](docs/screenshots/recettes.jpg)
+
+| | |
+|---|---|
+| ![Recette · ingrédients](docs/screenshots/recette.jpg) | ![Recette · étape](docs/screenshots/recette-etape.jpg) |
 
 ## Actualités
 
@@ -154,7 +198,7 @@ La tuile **Configuration** (Réglages, ou Centre de contrôle) ouvre une feuille
 
 ## Mises à niveau Samsung bloquées
 
-Une mise à niveau du système (Tizen 10) effacerait le root et BelAir OS. Elle est bloquée sur la TV : applis de mise à jour désactivées, mise à jour automatique et mise à jour « autonome » coupées, recherche en arrière-plan masquée. BelAir OS remet ces réglages à chaque lancement et affiche un **bandeau rouge** si le blocage saute (par exemple après une coupure de courant). La seule barrière vraiment permanente reste un blocage sur la box des serveurs de mise à jour Samsung (`osb-v2.samsungqbe.com`, `osb.samsungqbe.com`, `otn2.samsungcloudcdn.com`, `qoe.samsungcloud.tv`).
+La TV tourne sous Tizen 10 (le root a été retrouvé après la mise à niveau). Une nouvelle mise à niveau du système pourrait fermer le root et effacer BelAir OS. Elle est bloquée sur la TV : applis de mise à jour désactivées, mise à jour automatique et mise à jour « autonome » coupées, recherche en arrière-plan masquée. Une automatisation Home Assistant remet ce blocage dès que la TV s'allume puis toutes les 2 h, BelAir OS remet ses propres réglages à chaque lancement et affiche un **bandeau rouge** si le blocage saute (par exemple après une coupure de courant). La seule barrière vraiment permanente reste un blocage sur la box des serveurs de mise à jour Samsung (`osb-v2.samsungqbe.com`, `osb.samsungqbe.com`, `otn2.samsungcloudcdn.com`, `qoe.samsungcloud.tv`).
 
 ## Architecture
 
@@ -194,5 +238,5 @@ Ce dépôt ne contient ni jeton, ni adresse, ni identifiant d'appareil :
 ## Crédits
 
 - [Quiet Tizen / Free My TV](docs/quiet-tizen.md) pour le launcher de base, les outils et la méthode — voir [NOTICE.md](NOTICE.md) et [docs/provenance.md](docs/provenance.md).
-- Données : Home Assistant, Open-Meteo et MET Norway, Île-de-France Mobilités, Vélib' Métropole et Lime (flux GBFS publics), fonds de carte © les contributeurs d'OpenStreetMap, franceinfo, Yahoo Finance, Wikipédia, bibliothèque de scènes Govee.
+- Données : Home Assistant, Open-Meteo et MET Norway, Île-de-France Mobilités, Transitous, JustWatch, geo.api.gouv.fr et la Base Adresse Nationale, Vélib' Métropole et Lime (flux GBFS publics), fonds de carte © les contributeurs d'OpenStreetMap, franceinfo, Yahoo Finance, Wikipédia, bibliothèque de scènes Govee.
 - Licence : voir [LICENSE](LICENSE).

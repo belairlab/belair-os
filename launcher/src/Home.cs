@@ -10,7 +10,7 @@ using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 using Tizen.Applications;
 
-public sealed class QuietHome : NUIApplication
+public sealed partial class QuietHome : NUIApplication
 {
  const string Root="/opt/usr/apps/com.samsung.tv.bixby-promotion/res/quiet-home/";
  const string StateFile="/tmp/quiet-home-state.txt";
@@ -55,11 +55,11 @@ public sealed class QuietHome : NUIApplication
  TextLabel clock, weatherPlace, weatherTemperature, weatherCondition, weatherRange, notice, detail;
  TextLabel metroStatus, metroNationTime, metroEtoileTime;
  TextLabel[] tabs;
- static readonly string[] tabNav={"Accueil","Applis","Plex","Maison","Félix","Vélos","Localiser","Énergie"};
- static readonly int[] tabPage={0,1,8,5,9,10,11,7};
+ static readonly string[] tabNav={"Accueil","Applis","Plex","Maison","Recettes","Félix","Vélos","Localiser","Énergie"};
+ static readonly int[] tabPage={0,1,8,5,12,9,10,11,7};
  static readonly int[] tabWidth={146,120,96,140,104,116,150,150,158,170};
  // tab pill widths for the glass tab bar (22 px labels)
- static readonly int[] tabPillW={126,110,86,122,98,100,136,124};
+ static readonly int[] tabPillW={126,110,86,122,124,98,100,136,124};
  static readonly string[] haSceneId={"scene.bonjour","scene.bonne_nuit","scene.film","scene.pause"};
  static readonly string[] haSceneName={"Bonjour","Bonne nuit","Film","Pause"};
  static readonly string[] haSceneIcon={"bonjour","bonnenuit","film","pause"};
@@ -248,7 +248,7 @@ public sealed class QuietHome : NUIApplication
   facts=new List<string>(randomFacts);factIndex=new Random(Environment.TickCount).Next(facts.Count);lastFactUpdate=DateTime.Now;
   RefreshSource();selected=SourceIndex();BuildPage();
   clockTimer=new Tizen.NUI.Timer(30000);
-  clockTimer.Tick+=(s,e)=>{if(clock!=null)clock.Text=DateTime.Now.ToString("HH:mm");UpdateWorldClock();if(DateTime.Now-lastGuard>=TimeSpan.FromMinutes(guardRuns<2?3:10))UpdateGuard();if(briefClock!=null)briefClock.Text=DateTime.Now.ToString("HH:mm");if(WantDark()!=dark){ApplyTheme();BuildPage();}else if(prefWall==1&&WallKind()!=wallKind&&editing==""&&!coverPopupOpen)BuildPage();if(prefRotate&&prefWall!=RotWall()&&editing==""&&!lightOpen&&!appearOpen&&!coverPopupOpen&&!newsMenuOpen&&!pictureOpen&&!cleanOpen&&!configOpen){prefWall=RotWall();SavePrefs();ApplyTheme();BuildPage();}if(!isPaused&&ambientRoot==null&&briefRoot==null&&editing==""&&(DateTime.Now-lastInput).TotalSeconds>=AmbientDelay())OpenAmbient();RequestDue();UpdateHero();if(page==0&&!factDetailOpen&&DateTime.Now-lastFactUpdate>=TimeSpan.FromMinutes(15))RotateFact();return true;};clockTimer.Start();RequestHomeData();lastSensorRequest=DateTime.Now;RequestHaStates();MaybeBrief();SendWatch();StartHelperWatch();WriteState("created");
+  clockTimer.Tick+=(s,e)=>{if(clock!=null)clock.Text=DateTime.Now.ToString("HH:mm");UpdateWorldClock();if(DateTime.Now-lastGuard>=TimeSpan.FromMinutes(guardRuns<2?3:10))UpdateGuard();if(briefClock!=null)briefClock.Text=DateTime.Now.ToString("HH:mm");if(WantDark()!=dark){ApplyTheme();BuildPage();}else if(prefWall==1&&WallKind()!=wallKind&&editing==""&&!coverPopupOpen)BuildPage();if(prefRotate&&prefWall!=RotWall()&&editing==""&&!lightOpen&&!appearOpen&&!coverPopupOpen&&!newsMenuOpen&&!pictureOpen&&!cleanOpen&&!configOpen){prefWall=RotWall();SavePrefs();ApplyTheme();BuildPage();}if(!isPaused&&ambientRoot==null&&briefRoot==null&&editing==""&&!recipeOpen&&(DateTime.Now-lastInput).TotalSeconds>=AmbientDelay())OpenAmbient();RequestDue();UpdateHero();if(page==0&&!factDetailOpen&&DateTime.Now-lastFactUpdate>=TimeSpan.FromMinutes(15))RotateFact();return true;};clockTimer.Start();RequestHomeData();lastSensorRequest=DateTime.Now;RequestHaStates();MaybeBrief();SendWatch();StartHelperWatch();WriteState("created");
  }
  protected override void OnResume(){base.OnResume();isPaused=false;lastInput=DateTime.Now;clockTimer?.Start();UpdateGuard();if(tabs!=null&&WantDark()!=dark){ApplyTheme();BuildPage();}bool themeDue=WantDark()!=dark;if(themeDue)ApplyTheme();bool rebuild=(themeDue||usageDirty&&(page==0||page==1))&&tabs!=null;usageDirty=false;if(rebuild)BuildPage();if(page==6)StartSystemTimer();RefreshSource();if(tabs!=null&&page==2){RefreshSettings();UpdateFocus(false);}lastMediaRequest=DateTime.MinValue;RequestDue();MaybeBrief();if(tabs!=null&&page==0&&homeShelf==0&&LiveWanted()&&!live.Attached)BuildPage();SendWatch();WriteState("resumed");}
  protected override void OnAppControlReceived(AppControlReceivedEventArgs e)
@@ -286,7 +286,9 @@ public sealed class QuietHome : NUIApplication
   else if(requested=="show:close"){CloseBrief(false);pictureOpen=false;cleanOpen=false;BuildPage();}
   else if(requested=="show:picture"){page=2;area=1;selected=3;BuildPage();OpenPicture();}
   else if(requested=="show:clean"){page=9;area=1;selected=0;cleanOpen=true;cleanRow=0;cleanCol=0;BuildPage();}
-  else if(requested!=null&&requested.StartsWith("show:")){CloseBrief(false);int n;if(int.TryParse(requested.Substring(5),out n)&&n>=0&&n<=11){page=n;homeShelf=0;area=1;selected=0;BuildPage();}}
+  else if(requested!=null&&requested.StartsWith("show:recipe:")){CloseBrief(false);CloseOverlays();var rp=requested.Substring(12).Split(':');page=12;area=1;selected=0;recipeOpen=false;BuildPage();
+   if(recipes.Count>0){OpenRecipe(rp[0]==""?recipes[0].Id:rp[0]);int st;if(rp.Length>1&&int.TryParse(rp[1],out st)){recipeStep=st;BuildPage();}}}
+  else if(requested!=null&&requested.StartsWith("show:")){CloseBrief(false);int n;if(int.TryParse(requested.Substring(5),out n)&&n>=0&&n<=12){page=n;homeShelf=0;area=1;selected=0;BuildPage();}}
   else if(requested=="extra"){
    string value;
    if(e.ReceivedAppControl.ExtraData.TryGet("quiet_media",out value))ReceiveMedia(value);
@@ -297,6 +299,8 @@ public sealed class QuietHome : NUIApplication
    if(e.ReceivedAppControl.ExtraData.TryGet("quiet_rain",out value))ReceiveRain(value);
    if(e.ReceivedAppControl.ExtraData.TryGet("quiet_basemap",out value))ReceiveBasemap(value);
    if(e.ReceivedAppControl.ExtraData.TryGet("quiet_find",out value))ReceiveFind(value);
+   if(e.ReceivedAppControl.ExtraData.TryGet("quiet_recipes",out value))ReceiveRecipes(value);
+   if(e.ReceivedAppControl.ExtraData.TryGet("quiet_recipe",out value))ReceiveRecipe(value);
   }
   else if(requested=="weather"||requested=="transit"||requested=="traffic"||requested=="data"||requested=="news"){
    string value;
@@ -765,7 +769,7 @@ public sealed class QuietHome : NUIApplication
    if(pictureOpen)BuildPicturePopup();
    if(appearOpen)BuildAppearance();
    if(configOpen)BuildConfig();
-  }else if(page==3)BuildForecast();else if(page==4)BuildMetroDetail();else if(page==6)BuildSystemInfo();else if(page==7)BuildEnergy();else if(page==8)BuildPlex();else if(page==9)BuildFelix();else if(page==10)BuildBikes();else if(page==11)BuildFind();else BuildHomeAssistant();
+  }else if(page==3)BuildForecast();else if(page==4)BuildMetroDetail();else if(page==6)BuildSystemInfo();else if(page==7)BuildEnergy();else if(page==8)BuildPlex();else if(page==12)BuildRecipes();else if(page==9)BuildFelix();else if(page==10)BuildBikes();else if(page==11)BuildFind();else BuildHomeAssistant();
   if(page==0){
   var dk=new[]{new[]{"Netflix","atv:org.tizen.netflix-app:Netflix","netflix"},new[]{"YouTube","atv:com.samsung.tv.cobalt-yt:YouTube","youtube"},new[]{"CANAL+","atv:QmpwflxWdt.CanalPlusLauncher:CANAL+","canal-plus"},new[]{"Plex","atv:kIciSQlYEM.plex:Plex","plex"},new[]{"Prime Video","atv:org.tizen.primevideo:Prime Video","prime"},new[]{"Apple TV","atv:com.samsung.tv.aria-video:TV","apple-tv"},new[]{"France 2 en direct","channel:france-2","france-2"}};
   var dord=new List<int>();for(int i=0;i<dk.Length;i++)dord.Add(i);dord.Sort((x,y)=>{int ux=Use(UsageKey(dk[x][1])),uy=Use(UsageKey(dk[y][1]));return ux!=uy?uy-ux:x-y;});
@@ -777,10 +781,11 @@ public sealed class QuietHome : NUIApplication
   detail=Text("",80,1030,1320,35,20,muted);
   notice=Text("",80,1008,1760,34,22,accent);
   SwuBanner();
-  string hintText=newsMenuOpen?(newsDetailOpen?"Retour pour revenir aux actualités":"OK pour ouvrir · Retour pour fermer"):page==1?(AppLibrary.PageCount(library.Count)<=1?"OK pour ouvrir · Retour à l’accueil":libraryPage+1<AppLibrary.PageCount(library.Count)?"Bas pour voir la suite · Retour à l’accueil":"Haut pour la page précédente · Retour à l’accueil"):page==3?"↓ heures · ←/→ défiler · Retour fermer":page==4||page==8||page==9||page==10||page==11?"Retour à l’accueil":"Retour à l’entrée";
+  string hintText=newsMenuOpen?(newsDetailOpen?"Retour pour revenir aux actualités":"OK pour ouvrir · Retour pour fermer"):page==1?(AppLibrary.PageCount(library.Count)<=1?"OK pour ouvrir · Retour à l’accueil":libraryPage+1<AppLibrary.PageCount(library.Count)?"Bas pour voir la suite · Retour à l’accueil":"Haut pour la page précédente · Retour à l’accueil"):page==3?"↓ heures · ←/→ défiler · Retour fermer":page==4||page==8||page==9||page==10||page==11||page==12?"Retour à l’accueil":"Retour à l’entrée";
   var hint=Text(hintText,1310,1030,530,35,20,muted);hint.HorizontalAlignment=HorizontalAlignment.End;
   if(page==0&&newsMenuOpen){if(newsDetailOpen)BuildNewsDetail();else{BuildNewsDropdown();if(quoteDetailOpen)BuildQuoteDetail();}}
   if(page==0&&factDetailOpen)BuildFactDetail();
+  if(page==12&&recipeOpen)BuildRecipeDetail();
   selected=Math.Max(0,Math.Min(selected,slots.Count-1));UpdateFocus(false);
   if(page==10&&mapSel>=0)ApplyMapMode();
   if(page!=11&&findUnlocked){findUnlocked=false;pinEntry="";findFocus="";findZoom=-1;panWx=0;panWy=0;findPan=false;}
@@ -2529,7 +2534,7 @@ public sealed class QuietHome : NUIApplication
  }
  List<int> Row(int row){var r=new List<int>();for(int i=0;i<slots.Count;i++)if(slots[i].Row==row)r.Add(i);return r;}
  // ---- BelAir OS 2 design tokens: one glass material, one focus language ----
- string PageTitle(){return page==1?"Applis":page==2?"Réglages":page==3?"Météo":page==4?"Trafic":page==6?"Système":page==7?"Énergie":page==8?"Plex":page==9?"Félix":page==10?"Vélos":page==11?"Localiser":"";}
+ string PageTitle(){return page==1?"Applis":page==2?"Réglages":page==3?"Météo":page==4?"Trafic":page==6?"Système":page==7?"Énergie":page==8?"Plex":page==12?"Recettes":page==9?"Félix":page==10?"Vélos":page==11?"Localiser":"";}
  // light "liquid glass": what is behind the control is blurred, the control stays translucent
  static void LiquidGlass(View v,float radius=22f){try{v.SetRenderEffect(RenderEffect.CreateBackgroundBlurEffect(radius));}catch{}}
  Color GlassFill(){return dark?new Color(1,1,1,.10f):prefWall==4?new Color(1f,.985f,.96f,.9f):prefWall>4?new Color(1,1,1,.88f):new Color(1,1,1,.66f);}
@@ -2548,8 +2553,8 @@ public sealed class QuietHome : NUIApplication
   for(int i=0;i<slots.Count;i++){
    var s=slots[i];bool newsControl=s.Action.StartsWith("news_category:")||s.Action.StartsWith("news_item:")||s.Action.StartsWith("quote:");
    // PIN pad: focus is shown only on its starting key (1), so you know where you are but nobody can follow the code.
-   bool f=ccOpen||configOpen?false:factDetailOpen?false:page==11&&!findUnlocked?selected==i&&slots[i].Action=="pin:1":page==3?area==3&&selected==i:newsMenuOpen?newsControl&&area!=9&&!quoteDetailOpen&&selected==i:area!=0&&area!=9&&selected==i;
-   float scale=f?(page==8||page==9||page==10||page==11?(s.H>120?1.06f:1.05f):page==2&&s.Row==2?1.04f:page==5&&s.Action.StartsWith("ha_lamp:")?1.08f:page==5||page==4?1.05f:s.Action=="news"?1.035f:newsControl?(s.Action.StartsWith("news_category:")?1.06f:s.Action=="news_item:0"&&s.W>1000?1.025f:1.035f):page==1&&s.Row>=0?1.055f:page==2&&s.Row>=0?1.035f:s.Row==-20?1.06f:s.Row==0?1.05f:s.Row==1?(page==0?1.1f:1.03f):s.Row==-2?(page==0?1.07f:1.025f):s.Row==-1?1.18f:1):1;
+   bool f=ccOpen||configOpen?false:factDetailOpen||recipeOpen&&page==12?false:page==11&&!findUnlocked?selected==i&&slots[i].Action=="pin:1":page==3?area==3&&selected==i:newsMenuOpen?newsControl&&area!=9&&!quoteDetailOpen&&selected==i:area!=0&&area!=9&&selected==i;
+   float scale=f?(page==8||page==9||page==10||page==11||page==12?(s.H>120?1.06f:1.05f):page==2&&s.Row==2?1.04f:page==5&&s.Action.StartsWith("ha_lamp:")?1.08f:page==5||page==4?1.05f:s.Action=="news"?1.035f:newsControl?(s.Action.StartsWith("news_category:")?1.06f:s.Action=="news_item:0"&&s.W>1000?1.025f:1.035f):page==1&&s.Row>=0?1.055f:page==2&&s.Row>=0?1.035f:s.Row==-20?1.06f:s.Row==0?1.05f:s.Row==1?(page==0?1.1f:1.03f):s.Row==-2?(page==0?1.07f:1.025f):s.Row==-1?1.18f:1):1;
    // focus = lift (scale + soft shadow) and a thin light edge, never a thick coloured outline
    bool edgeAtRest=page==1&&s.Row>=0||s.Row==0&&page==0||s.Row==-1;
    s.Card.BorderlineWidth=f?2.5f:edgeAtRest?1:0;
@@ -2558,7 +2563,7 @@ public sealed class QuietHome : NUIApplication
    if(!restBg.ContainsKey(s.Card)){var bg=s.Card.BackgroundColor;var gf=GlassFill();if(bg!=null&&Math.Abs(bg.A-gf.A)<.01f&&Math.Abs(bg.R-gf.R)<.01f&&Math.Abs(bg.G-gf.G)<.01f&&Math.Abs(bg.B-gf.B)<.01f)restBg[s.Card]=gf;}
    if(restBg.TryGetValue(s.Card,out var rb))s.Card.BackgroundColor=f?(dark?new Color(1,1,1,.24f):new Color(1,1,1,1)):rb;
    s.Card.BoxShadow=FocusShadow(f);
-   var pos=new Position(s.X+s.W/2f,s.Y+s.H/2f-(f&&(s.Row==0||(page==1||page==8)&&s.Row>=0)?5:0),0);
+   var pos=new Position(s.X+s.W/2f,s.Y+s.H/2f-(f&&(s.Row==0||(page==1||page==8||page==12)&&s.Row>=0)?5:0),0);
    if(f)focusedSlot=s;
    if(animate){var af=f?springOut:easeOut;focusAnimation.AnimateTo(s.Card,"Scale",new Vector3(scale,scale,1),af);focusAnimation.AnimateTo(s.Card,"Position",pos,af);}else{s.Card.Scale=new Vector3(scale,scale,1);s.Card.Position=pos;}
    if(s.Shadow!=null)s.Shadow.Opacity=f?1:.55f;
@@ -2579,7 +2584,7 @@ public sealed class QuietHome : NUIApplication
   }
   if(focusAnimation!=null)focusAnimation.Play();
   bool onToolbar=area==3&&selected>=0&&selected<slots.Count&&slots[selected].Row==-1;if(clock!=null)clock.Opacity=page==3||page==4||page!=0&&onToolbar?0:1;toolbarHint.Text=onToolbar&&!lightOpen&&page!=0?slots[selected].Name:"";
-  detail.Text=quoteDetailOpen?"←/→ échelle · ↑/↓ action précédente ou suivante · Retour pour fermer":area==11?"←/→ choisir · OK graphique du jour · ↑ rubriques · ↓ articles":page==3&&area==5?"←/→ heures · ↓ jours · OK détail · ↑ menu":page==3&&area==6?"←/→ jours · ↑ heures · OK détail":area==7?"←/→ rubrique · ↓ titres · OK pour afficher":area==8?"↑ rubriques · ←/→ changer · OK pour le détail":page==0&&area==4&&selected==metroSlotIndex?"OK pour voir les 2 prochains métros par direction":page==0&&area==4&&selected==weatherSlotIndex?"OK pour les prévisions du jour et sur 7 jours":(page==1||page==8||page==9||page==10||page==11)&&area==1&&slots[selected].Row>=0?(slots[selected].Name!=""?slots[selected].Name+" · ":"")+slots[selected].Description:area==0&&page==0?"↑ Actualités · gauche/droite pour changer d’écran":area==0?"":area==2?slots[selected].Name:"";
+  detail.Text=quoteDetailOpen?"←/→ échelle · ↑/↓ action précédente ou suivante · Retour pour fermer":area==11?"←/→ choisir · OK graphique du jour · ↑ rubriques · ↓ articles":page==3&&area==5?"←/→ heures · ↓ jours · OK détail · ↑ menu":page==3&&area==6?"←/→ jours · ↑ heures · OK détail":area==7?"←/→ rubrique · ↓ titres · OK pour afficher":area==8?"↑ rubriques · ←/→ changer · OK pour le détail":page==0&&area==4&&selected==metroSlotIndex?"OK pour voir les 2 prochains métros par direction":page==0&&area==4&&selected==weatherSlotIndex?"OK pour les prévisions du jour et sur 7 jours":(page==1||page==8||page==9||page==10||page==11||page==12)&&area==1&&slots[selected].Row>=0?(slots[selected].Name!=""?slots[selected].Name+" · ":"")+slots[selected].Description:area==0&&page==0?"↑ Actualités · gauche/droite pour changer d’écran":area==0?"":area==2?slots[selected].Name:"";
   if(page==2){
    slots[0].Label.Text=currentVolume<0?"Indisponible":currentVolume.ToString();
    slots[1].Label.Text=SettingName("brightness");
@@ -2644,7 +2649,8 @@ public sealed class QuietHome : NUIApplication
    if(page==11&&findUnlocked&&findFocus!=""&&(k=="XF86Back"||k=="Back"||k=="Escape")){findFocus="";findZoom=-1;panWx=0;panWy=0;findPan=false;RebuildKeepFocus();return;}
    if(page==10&&mapSel>=0){HandleMapKey(k);return;}
    if(page==10&&area==1&&k=="Right"&&velib.Count+limePts.Count>0){EnterMap();return;}
-   if((page==8||page==9||page==10||page==11)&&HandleGridKey(k,page==8?"plex_back":"felix_back"))return;
+   if(page==12&&HandleRecipesKey(k))return;
+   if((page==8||page==9||page==10||page==11||page==12)&&HandleGridKey(k,page==8?"plex_back":"felix_back"))return;
    if(page==2&&editing==""&&(area==1||area==2||area==10)&&(k=="Up"||k=="Down"||k=="Left"||k=="Right")){
     int row=area==10?2:area-1;var r=Row(row);int col=Math.Max(0,r.IndexOf(selected));
     if(k=="Left"||k=="Right"){selected=r[(col+(k=="Left"?-1:1)+r.Count)%r.Count];UpdateFocus();return;}
@@ -2773,6 +2779,7 @@ public sealed class QuietHome : NUIApplication
  {
   Press(slots[selected].Card);
   string a=slots[selected].Action;notice.Text="";
+  if(a.StartsWith("recipe:")){OpenRecipe(a.Substring(7));return;}
   if(a=="news"){if(page!=0){page=0;homeShelf=0;area=1;BuildPage();selected=Row(0).Count>0?Row(0)[0]:0;}OpenNewsMenu(0);return;}
   if(a=="markets"){OpenNewsMenu(BourseTab);return;}
   if(a=="fact"){factDetailOpen=true;BuildPage();WriteState("fact_detail_opened");return;}
@@ -3211,7 +3218,7 @@ public sealed class QuietHome : NUIApplication
  // The settings button opens the helper's panel (works over any source) on its Réglages tab.
  void OpenPanelSettings(){
   IntPtr c;int r=app_control_create(out c);
-  if(r==0){try{r=app_control_set_app_id(c,"com.samsung.tv.quicklaunch");if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_toggle","1");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_tab","4");if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);}finally{app_control_destroy(c);}}
+  if(r==0){try{r=app_control_set_app_id(c,"com.samsung.tv.quicklaunch");if(r==0)r=app_control_set_operation(c,"http://tizen.org/appcontrol/operation/default");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_toggle","1");if(r==0)r=app_control_add_extra_data(c,"quiet_panel_tab","5");if(r==0)r=app_control_send_launch_request(c,IntPtr.Zero,IntPtr.Zero);}finally{app_control_destroy(c);}}
   if(r!=0)OpenControlCenter();WriteState("panel_settings:"+r);
  }
  void OpenControlCenter(){RefreshSettings();ccOpen=true;ccSlideIn=true;ccClosing=false;ccSel=0;BuildPage();WriteState("control_center");}

@@ -26,9 +26,9 @@ public sealed partial class QuickLaunch : NUIApplication {
  sealed class TrafficSummary { public string Updated="",Header="",Description="",Effect=""; public bool Available,HasAlert; }
  sealed class NewsArticle { public string Title="",Summary="",Url="",Published="",Source="",Image=""; [System.Text.Json.Serialization.JsonIgnore] public long Sort; }
  sealed class MarketQuote { public string Symbol="",Name=""; public double Price,Previous,Open,DayHigh,DayLow,YearHigh,YearLow,Volume; public string Exchange="",Currency=""; public long Time,Start,End; public List<double> Points=new List<double>(); public List<long> Times=new List<long>(); }
- sealed class AssistModule { public string Kind="",Title="",Sub="",Extra=""; public double Progress=-1; public WeatherSummary Weather; public List<MarketQuote> Quotes; public List<FilmCard> Films; public List<TransitRow> Transit; public List<RowItem> Rows; public string Image=""; }
+ sealed class AssistModule { public View Strip,Ring,CloseBtn; public int Sel,First,Cw,Visible,MenuSel=-1; public bool Touched,OnClose,Opened,Recipes; public int Step=-1; public string Heard="",Answer=""; public string Kind="",Title="",Sub="",Extra=""; public double Progress=-1; public WeatherSummary Weather; public List<MarketQuote> Quotes; public List<FilmCard> Films; public List<TransitRow> Transit; public List<RowItem> Rows; public string Image=""; public RouteMap Map; }
  sealed class TransitRow { public string Line="",Color="",TextColor="",Destination=""; public List<int> Minutes=new List<int>(); }
- sealed class FilmCard { public string Title="",Year="",Genre="",Poster=""; }
+ sealed class FilmCard { public string Title="",Year="",Genre="",Poster="",Where="",Kind="",Desc=""; public List<string> Ingredients,Steps; public List<string[]> Open=new List<string[]>(); }
  sealed class NewsSection { public string Name=""; public List<NewsArticle> Items=new List<NewsArticle>(); }
  sealed class NewsSummary { public string Updated=""; public List<NewsSection> Sections=new List<NewsSection>(); }
  [DllImport("libc.so.6")] static extern int malloc_trim(UIntPtr pad);
@@ -95,9 +95,16 @@ public sealed partial class QuickLaunch : NUIApplication {
  // focus, so the film keeps playing and the remote keeps driving the Apple TV. Waits while a banner or the panel is up.
  Window toast;readonly Queue<string[]> toastQueue=new Queue<string[]>();Tizen.NUI.Timer toastTimer;Animation toastFade;
  static readonly System.Collections.Concurrent.ConcurrentQueue<string[]> pendingNotices=new System.Collections.Concurrent.ConcurrentQueue<string[]>();
- static void Notice(string title,string body,string icon,int seconds=8){pendingNotices.Enqueue(new[]{title,body,icon,seconds.ToString(CultureInfo.InvariantCulture)});Tlog("notice "+title);}
+ static void Notice(string title,string body,string icon,int seconds=8){pendingNotices.Enqueue(new[]{title,body,icon,seconds.ToString(CultureInfo.InvariantCulture),DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture)});Tlog("notice "+title);}
  void NextToast(){
   if(toast!=null||banner!=null||panelShown||assistWin!=null||toastQueue.Count==0)return;
+  while(toastQueue.Count>0){
+   var c=toastQueue.Peek();long tk;
+   bool stale=c.Length>4&&long.TryParse(c[4],out tk)&&(DateTime.UtcNow-new DateTime(tk,DateTimeKind.Utc)).TotalMinutes>20;
+   bool newer=(c[2]=="pluie"||c[2]=="metro"||c[2]=="bourse")&&toastQueue.Skip(1).Any(x=>x[2]==c[2]);
+   if(!stale&&!newer)break;
+   toastQueue.Dequeue();Tlog("notice dropped ("+(stale?"old":"newer one queued")+") "+c[0]);}
+  if(toastQueue.Count==0)return;
   var t=toastQueue.Dequeue();
   try{
    const int w=600,h=104;
@@ -166,13 +173,16 @@ public sealed partial class QuickLaunch : NUIApplication {
  void ShowAssist(string top,string main,int stage){
   try{
    var mod=stage==3?assistModule:null;
-   int w=mod!=null&&mod.Kind!="text"||main.Length>150?820:640;
+   int w=mod!=null&&mod.Recipes?1040:mod!=null&&mod.Kind!="text"||main.Length>150?820:640;
    int textW=w-140;float px=main.Length>420?22:25;int textH=MeasureText(main,textW,px);
    if(mod!=null&&mod.Kind=="text")mod=null;
    int modH=mod==null||mod.Kind=="text"?0:ModuleHeight(mod)+12,h=50+textH+modH+40;
-   if(assistWin!=null&&(assistW!=w||assistH!=h)){try{assistWin.Hide();assistWin.Dispose();}catch{}assistWin=null;assistPulse?.Stop();assistPulse=null;}
+   if(assistWin!=null&&(assistW!=w||assistH!=h)){ReleaseScreenKeys();try{assistWin.Hide();assistWin.Dispose();}catch{}assistWin=null;assistPulse?.Stop();assistPulse=null;}
    if(assistWin==null){
     assistW=w;assistH=h;
+    HideMini();
+    // a new film card replaces the old thumbnail's list
+    if(mod!=null&&mod.Kind=="screen"&&mod!=miniMod){miniMod=null;miniExpire?.Stop();miniExpire=null;}
     assistWin=new Window("BelAirAssist",new Rectangle(1920-w-40,40,w,h),true);
     assistWin.Type=WindowType.Notification;assistWin.SetNotificationLevel(NotificationLevel.High);assistWin.SetAcceptFocus(false);assistWin.BackgroundColor=new Color(0,0,0,0);
     var card=new View{Size2D=new Size2D(w,h),BackgroundColor=new Color(.07f,.09f,.14f,.94f),CornerRadius=new Vector4(28,28,28,28),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.14f)};
@@ -181,18 +191,19 @@ public sealed partial class QuickLaunch : NUIApplication {
     string pic=BannerPicture("micro");if(pic!="")assistTile.Add(new ImageView{ResourceUrl=pic,Position2D=new Position2D(16,16),Size2D=new Size2D(40,40),FittingMode=FittingModeType.ShrinkToFit});
     assistTop=new TextLabel{Position2D=new Position2D(116,18),Size2D=new Size2D(w-140,30),PixelSize=19,TextColor=new Color(1,1,1,.62f),VerticalAlignment=VerticalAlignment.Center,Ellipsis=true};card.Add(assistTop);
     assistMain=new TextLabel{Position2D=new Position2D(116,50),Size2D=new Size2D(w-140,textH),PixelSize=px,TextColor=Color.White,MultiLine=true,LineWrapMode=LineWrapMode.Word,VerticalAlignment=VerticalAlignment.Top,Ellipsis=true};card.Add(assistMain);
-    if(mod!=null&&mod.Kind!="text")try{var box=new View{Position2D=new Position2D(24,50+textH+6),Size2D=new Size2D(w-48,modH-12)};BuildModule(box,mod,w-48);card.Add(box);}catch(Exception x){Tlog("assist module "+x.GetType().Name+" "+x.Message);}
+    if(mod!=null&&mod.Kind!="text")try{var box=new View{Position2D=new Position2D(24,50+textH+6),Size2D=new Size2D(w-48,modH-12)};BuildModule(box,mod,w-48);card.Add(box);if(mod.Kind=="screen"&&mod.Strip!=null){mod.Heard=top;mod.Answer=main;StartScreenPick(mod,box,card,w);}}catch(Exception x){Tlog("assist module "+x.GetType().Name+" "+x.Message);}
     // which services did the work: speech-to-text, then the agent that answered
     assistSrc=new TextLabel{Position2D=new Position2D(116,h-36),Size2D=new Size2D(w-140,24),PixelSize=16,TextColor=new Color(1,1,1,.45f),VerticalAlignment=VerticalAlignment.Center,Ellipsis=true};card.Add(assistSrc);
     assistWin.Add(card);assistWin.Show();
    }
    assistTop.Text=top;assistMain.Text=main;assistMain.PixelSize=px;
+   if(screenGrab&&stage==3){assistSrc.Text=ScreenHint(screenMod);}else
    assistSrc.Text=stage==1?(assistMic=="tv"?"Micro de la TV":""):stage==2?"Voix : "+SttLabel():"Voix : "+SttLabel()+(assistBy!=""?" · Réponse : "+AgentLabel(assistBy):"");
    assistTile.BackgroundColor=new Color(stage==1?"#E5484D":stage==2?"#E5A00D":"#7C5CFF");
    assistPulse?.Stop();assistPulse=null;assistTile.Scale=new Vector3(1,1,1);
    if(stage==1){assistPulse=new Animation(900){Looping=true};var k=new KeyFrames();k.Add(0,new Vector3(1,1,1));k.Add(.5f,new Vector3(1.12f,1.12f,1));k.Add(1,new Vector3(1,1,1));assistPulse.AnimateBetween(assistTile,"Scale",k);assistPulse.Play();}
    assistClose?.Stop();assistClose=null;
-   if(stage==3){uint ms=(uint)(mod!=null&&mod.Kind!="text"?25000:Math.Min(30000,8000+main.Length*60));assistClose=new Tizen.NUI.Timer(ms);assistClose.Tick+=(o,e)=>{CloseAssist();return false;};assistClose.Start();}
+   if(stage==3){uint ms=(uint)(screenGrab?(screenMod!=null&&screenMod.Recipes?300000:60000):mod!=null&&mod.Kind!="text"?25000:Math.Min(30000,8000+main.Length*60));assistClose=new Tizen.NUI.Timer(ms);assistClose.Tick+=(o,e)=>{if(screenGrab&&screenMod!=null)MinimizeScreen();else CloseAssist();return false;};assistClose.Start();}
   }catch(Exception x){Tlog("assist ui "+x.GetType().Name+" "+x.Message);}
  }
  int assistW,assistH;
@@ -280,10 +291,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   if(m.Kind=="films"){
    int n=m.Films.Count,cw=w/3,pw=180,ph=240;
    for(int i=0;i<n;i++){var f=m.Films[i];int x=i*cw+(cw-pw)/2;
-    var frame=new View{Position2D=new Position2D(x,0),Size2D=new Size2D(pw,ph),BackgroundColor=faint,CornerRadius=new Vector4(14,14,14,14),ClippingMode=ClippingModeType.ClipChildren};
-    if(f.Poster!="")frame.Add(new ImageView{ResourceUrl=f.Poster,Size2D=new Size2D(pw,ph),FittingMode=FittingModeType.ScaleToFill,CornerRadius=new Vector4(14,14,14,14)});
-    else frame.Add(Lbl(f.Title,10,0,pw-20,ph,20,Color.White,HorizontalAlignment.Center));
-    box.Add(frame);
+    box.Add(PosterView(f,x,0,pw,ph));
     box.Add(Lbl(f.Title,i*cw+6,ph+6,cw-12,30,20,Color.White,HorizontalAlignment.Center));
     box.Add(Lbl(string.Join(" · ",new[]{f.Year,f.Genre}.Where(t=>t!="")),i*cw+6,ph+38,cw-12,26,16,dim,HorizontalAlignment.Center));}
    return;
@@ -300,18 +308,138 @@ public sealed partial class QuickLaunch : NUIApplication {
    return;
   }
  }
+
+ // ---- picking a film or series on the card: ◀ ▶ moves, OK opens a menu of the apps that have it, OK again opens it ----
+ static readonly string[] screenKeys={"Left","Right","Up","Down","Return","KP_Enter","XF86Back","XF86Exit"};
+ bool screenGrab;AssistModule screenMod;View screenBox,screenMenu;
+ void StartScreenPick(AssistModule m,View box,View card,int w){
+  screenMod=m;screenBox=box;screenMenu=null;m.MenuSel=-1;m.OnClose=false;
+  // « Fermer », top right of the card: ▲ to reach it
+  if(assistTop!=null)assistTop.Size2D=new Size2D(w-140-150,30);
+  var cb=new View{Position2D=new Position2D(w-160,14),Size2D=new Size2D(136,38),BackgroundColor=new Color(1,1,1,.10f),CornerRadius=new Vector4(12,12,12,12)};
+  cb.Add(Lbl("✕  Fermer",0,0,136,38,17,Color.White,HorizontalAlignment.Center));card.Add(cb);m.CloseBtn=cb;
+  IntPtr h=NativeWindow(assistWin);int n=0;
+  if(h!=IntPtr.Zero)foreach(var k in screenKeys)if(ecore_wl2_window_keygrab_set(h,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(h,k,0,0,0,grabExclusive))n++;
+  if(n==0){Tlog("screen pick no keys");return;}
+  assistWin.KeyEvent+=OnScreenKey;screenGrab=true;Tlog("screen pick keys="+n+" titles="+m.Films.Count);
+  if(m.Recipes&&m.Step>=0){m.MenuSel=m.Step;DrawRecipe();}
+ }
+ bool closingAll;
+ void ReleaseScreenKeys(){
+  if(!screenGrab)return;screenGrab=false;
+  if(screenMod!=null&&screenMod.Recipes)screenMod.Step=screenMod.MenuSel;
+  if(screenMod!=null&&!closingAll)miniMod=screenMod;
+  try{IntPtr h=NativeWindow(assistWin);if(h!=IntPtr.Zero)foreach(var k in screenKeys)ecore_wl2_window_keygrab_unset(h,k,0,0);assistWin.KeyEvent-=OnScreenKey;}catch{}
+  screenMod=null;screenBox=null;screenMenu=null;
+ }
+ void OnScreenKey(object o,Window.KeyEventArgs e){
+  if(e.Key==null||e.Key.State!=Key.StateType.Down||screenMod==null)return;
+  string k=e.Key.KeyPressedName;var m=screenMod;
+  try{
+   // stay open while being used
+   m.Touched=true;
+   assistClose?.Stop();assistClose=new Tizen.NUI.Timer(m.Recipes?300000u:60000u);assistClose.Tick+=(a,b)=>{MinimizeScreen();return false;};assistClose.Start();
+   bool ok=k=="Return"||k=="KP_Enter",back=k=="XF86Back"||k=="XF86Exit";
+   if(m.Recipes&&RecipeKey(m,k,ok,back))return;
+   if(m.MenuSel>=0){
+    var f=m.Films[m.Sel];int count=Math.Max(1,f.Open.Count);
+    if(back||k=="Left"){CloseScreenMenu();return;}
+    if(k=="Up"||k=="Down"){m.MenuSel=(m.MenuSel+(k=="Up"?-1:1)+count)%count;DrawScreenMenu();return;}
+    if(ok){
+     if(f.Open.Count==0){CloseScreenMenu();return;}
+     var opt=f.Open[m.MenuSel];Tlog("screen open "+f.Title+" -> "+opt[1]);
+     pendingRemap.Enqueue(opt[1]);m.Opened=true;m.MenuSel=-1;MinimizeScreen();}
+    return;
+   }
+   if(back){MinimizeScreen();return;}
+   if(k=="Up"&&!m.OnClose){m.OnClose=true;PaintScreenFocus();return;}
+   if(m.OnClose){if(k=="Down"){m.OnClose=false;PaintScreenFocus();}else if(ok)CloseScreenAll();return;}
+   if(k=="Left"||k=="Right"){
+    int s=Math.Max(0,Math.Min(m.Films.Count-1,m.Sel+(k=="Left"?-1:1)));if(s==m.Sel)return;m.Sel=s;
+    if(m.Sel<m.First)m.First=m.Sel;if(m.Sel>=m.First+m.Visible)m.First=m.Sel-m.Visible+1;
+    var an=new Animation(180);an.AnimateTo(m.Strip,"PositionX",(float)(-m.First*m.Cw));an.AnimateTo(m.Ring,"PositionX",(float)(m.Sel*m.Cw+m.Cw/2-m.Ring.Size2D.Width/2));an.Play();
+    return;
+   }
+   if(ok){m.MenuSel=0;if(m.Recipes)DrawRecipe();else DrawScreenMenu();}
+  }catch(Exception x){Tlog("screen key "+x.GetType().Name+" "+x.Message);}
+ }
+
+ void PaintScreenFocus(){
+  var m=screenMod;if(m==null)return;
+  if(m.CloseBtn!=null)m.CloseBtn.BackgroundColor=m.OnClose?new Color("#E5484D"):new Color(1,1,1,.10f);
+  if(m.Ring!=null)m.Ring.Opacity=m.OnClose?0f:1f;
+ }
+ // ---- the film card, shrunk: a thumbnail top right that stays until « Fermer » (or a double press of the assistant key) ----
+ static AssistModule miniMod;Window miniWin;Tizen.NUI.Timer miniExpire;
+ void MinimizeScreen(){
+  var m=screenMod;if(m==null){CloseAssist();return;}
+  miniMod=m;Tlog("screen minimised "+(m.Opened?"after opening ":"")+m.Films[m.Sel].Title);
+  CloseAssist();
+ }
+ void CloseScreenAll(){Tlog("screen closed");closingAll=true;miniMod=null;miniExpire?.Stop();miniExpire=null;HideMini();CloseAssist();closingAll=false;}
+ void ReopenScreen(){
+  var m=miniMod;if(m==null)return;
+  HideMini();m.Touched=true;assistModule=m;assistBy=m.Recipes?"recettes":"films";
+  ShowAssist(m.Heard,m.Answer,3);
+ }
+ void HideMini(){if(miniWin==null)return;try{miniWin.Hide();miniWin.Dispose();}catch{}miniWin=null;}
+ void ShowMini(){
+  try{
+   HideMini();var m=miniMod;if(m==null||m.Films.Count==0)return;
+   var f=m.Films[Math.Max(0,Math.Min(m.Films.Count-1,m.Sel))];
+   int w=420,h=112;
+   miniWin=new Window("BelAirMini",new Rectangle(1920-w-40,40,w,h),true);
+   miniWin.Type=WindowType.Notification;miniWin.SetNotificationLevel(NotificationLevel.Medium);miniWin.SetAcceptFocus(false);miniWin.BackgroundColor=new Color(0,0,0,0);
+   var card=new View{Size2D=new Size2D(w,h),BackgroundColor=new Color(.07f,.09f,.14f,.90f),CornerRadius=new Vector4(20,20,20,20),BorderlineWidth=1.5f,BorderlineColor=new Color(1,1,1,.14f)};
+   card.Add(PosterView(f,12,12,59,88));
+   card.Add(Lbl(m.Recipes?(m.Step>=0?"Recette · "+(m.Step==0?"ingrédients":"étape "+m.Step+" / "+(f.Steps?.Count??0)):"Recettes · "+m.Films.Count):m.Opened?"En cours":"Suggestions · "+m.Films.Count+" titres",86,12,w-100,22,15,new Color(1,1,1,.55f),HorizontalAlignment.Begin));
+   card.Add(Lbl(f.Title,86,34,w-100,32,21,Color.White,HorizontalAlignment.Begin));
+   card.Add(Lbl(m.Recipes&&m.Step>=0?"Touche IA : rouvrir la recette":"Touche IA : rouvrir la liste",86,72,w-100,24,14,new Color(1,1,1,.55f),HorizontalAlignment.Begin));
+   miniWin.Add(card);miniWin.Show();
+   // never left on for the night
+   if(miniExpire==null){miniExpire=new Tizen.NUI.Timer(3*3600*1000);miniExpire.Tick+=(o,e)=>{miniExpire=null;if(miniMod!=null&&assistWin==null){miniMod=null;HideMini();}return false;};miniExpire.Start();}
+  }catch(Exception x){Tlog("screen mini "+x.GetType().Name+" "+x.Message);}
+ }
+ void CloseScreenMenu(){if(screenMod!=null)screenMod.MenuSel=-1;if(screenMenu!=null){screenBox?.Remove(screenMenu);screenMenu.Dispose();screenMenu=null;}}
+ void DrawScreenMenu(){
+  var m=screenMod;if(m==null||screenBox==null)return;
+  if(screenMenu!=null){screenBox.Remove(screenMenu);screenMenu.Dispose();}
+  var f=m.Films[m.Sel];int w=screenBox.Size2D.Width,h=screenBox.Size2D.Height;
+  screenMenu=new View{Size2D=new Size2D(w,h),BackgroundColor=new Color(.07f,.09f,.14f,.97f),CornerRadius=new Vector4(16,16,16,16)};
+  int pw=Math.Min(160,(h-20)*2/3),ph=pw*3/2;
+  screenMenu.Add(PosterView(f,10,(h-ph)/2,pw,ph));
+  int x=pw+40,tw=w-x-10;
+  screenMenu.Add(Lbl(f.Title+(f.Year!=""?" ("+f.Year+")":""),x,8,tw,34,24,Color.White,HorizontalAlignment.Begin));
+  screenMenu.Add(Lbl(f.Genre+(f.Kind!=""?"  ·  "+f.Kind:""),x,42,tw,24,16,new Color("#F5C518"),HorizontalAlignment.Begin));
+  if(f.Open.Count==0){
+   screenMenu.Add(Lbl("Pas sur les applis de l’Apple TV"+(f.Where!=""?" ("+f.Where+")":"")+".",x,86,tw,60,19,new Color(1,1,1,.75f),HorizontalAlignment.Begin));
+   var b=new View{Position2D=new Position2D(x,h-62),Size2D=new Size2D(220,48),BackgroundColor=new Color("#7C5CFF"),CornerRadius=new Vector4(12,12,12,12)};
+   b.Add(Lbl("Retour",0,0,220,48,19,Color.White,HorizontalAlignment.Center));screenMenu.Add(b);
+  }else{
+   screenMenu.Add(Lbl("Ouvrir dans :",x,76,tw,26,17,new Color(1,1,1,.6f),HorizontalAlignment.Begin));
+   int by=108,bh=Math.Min(48,(h-by-6)/Math.Min(4,f.Open.Count)-8);
+   for(int i=0;i<f.Open.Count&&i<4;i++){bool sel=i==m.MenuSel;
+    var b=new View{Position2D=new Position2D(x,by+i*(bh+8)),Size2D=new Size2D(Math.Min(tw,360),bh),BackgroundColor=sel?new Color("#7C5CFF"):new Color(1,1,1,.08f),CornerRadius=new Vector4(12,12,12,12)};
+    b.Add(Lbl(f.Open[i][0],18,0,Math.Min(tw,360)-36,bh,19,Color.White,HorizontalAlignment.Begin));screenMenu.Add(b);}
+  }
+  screenBox.Add(screenMenu);
+ }
  void CloseAssist(){
   assistClose?.Stop();assistClose=null;assistPulse?.Stop();assistPulse=null;
+  ReleaseScreenKeys();
   try{assistWin?.Hide();assistWin?.Dispose();}catch{}
   assistWin=null;assistTop=null;assistMain=null;assistSrc=null;assistTile=null;assistW=0;assistH=0;
+  if(miniMod!=null&&assistStage==0)ShowMini();
  }
  static void AssistRun(){
   bool paused=false;string heard="";string gen=assistGen.ToString();runGen=gen;string said=null;var runClock=Stopwatch.StartNew();
   try{
    string typed=assistTyped;assistTyped=null;
    if(typed!=null){heard=typed;macUp=MacAwake();goto answer;}
-   try{string js=HaGet("/api/states/media_player.appletv_appletv");if(js!=null)using(var d=JsonDocument.Parse(js))paused=Str(d.RootElement,"state")=="playing";}catch{}
-   if(paused)Task.Run(()=>HaPost("/api/services/media_player/media_pause","{\"entity_id\":\"media_player.appletv_appletv\"}"));
+   // The remote's microphone is close to the voice: playback goes on. Only the TV's own microphone, which hears
+   // the room and ducks the sound, needs the Apple TV paused while it records.
+   var playing=Task.Run(()=>{try{string js=HaGet("/api/states/media_player.appletv_appletv");if(js!=null)using(var d=JsonDocument.Parse(js))return Str(d.RootElement,"state")=="playing";}catch{}return false;});
+   beforeTvMic=()=>{if(playing.Wait(1500)&&playing.Result){paused=true;HaPost("/api/services/media_player/media_pause","{\"entity_id\":\"media_player.appletv_appletv\"}");}};
    Task.Run(WarmMac);
    bool spoke;byte[] pcm=RecordSpeech(out spoke);
    if(!spoke){said="(rien entendu)";assistUi.Enqueue(new[]{"Assistant","Je n’ai rien entendu.","3",gen});return;}
@@ -322,6 +450,8 @@ public sealed partial class QuickLaunch : NUIApplication {
    assistUi.Enqueue(new[]{"« "+heard+" »","…","2",gen});
    answer:
    assistModule=null;assistHeardTop="« "+heard+" »";
+   // letters spelled out ("Pantin, P-A-N-T-I-N", "A-U-R-A-Y") come back as one word
+   heard=Regex.Replace(heard,@"\b(?:[A-Za-z]\s?-\s?){2,}[A-Za-z]\b",m=>m.Value.Replace("-","").Replace(" ",""));
    string answer=MemoryCommand(heard,out string rerun);
    if(rerun!=null){Tlog("assist rerun: "+rerun);heard=rerun;assistHeardTop="« "+heard+" »";assistUi.Enqueue(new[]{assistHeardTop,"…","2",gen});}
    answer=answer??NotesCommand(heard)??TimerCommand(heard)??MediaCommand(heard,ref paused)??VolumeCommand(heard)??SourceCommand(heard)??AppSearch(heard,ref paused)??AppCommand(heard,ref paused)??AssistTools(heard)??Converse(heard);
@@ -350,8 +480,10 @@ public sealed partial class QuickLaunch : NUIApplication {
  }
  static byte[] RecordSpeech(out bool spoke){
   byte[] r=RecordRemote(out spoke);if(r!=null){assistMic="remote";return r;}
-  assistMic="tv";return RecordBuiltin(out spoke);
+  if(assistStop){spoke=false;beforeTvMic=null;Tlog("assist cancelled before the TV mic");return null;}
+  assistMic="tv";try{beforeTvMic?.Invoke();}catch{}beforeTvMic=null;return RecordBuiltin(out spoke);
  }
+ static Action beforeTvMic;
  static string assistMic="";
  static byte[] RecordBuiltin(out bool spoke){
   // media.role voice-recognition: the TV's audio server ducks every other sound to 0 while this records
@@ -525,20 +657,22 @@ public sealed partial class QuickLaunch : NUIApplication {
   askWeather=new Regex(@"m[ée]t[ée]o|\bpleu|pluie|neige|parapluie|\bsoleil\b|pr[ée]vision|\btemps\b.{0,20}\b(fait|demain|dehors|ce soir|aujourd)|(fait|fera)[- ]il (chaud|froid|beau)|temp[ée]rature (dehors|ext[ée]rieure|demain|[àa] paris)|\bdehors\b",RegexOptions.IgnoreCase),
   askMarkets=new Regex(@"\bbourse\b|\bcac\b|nasdaq|\bs&p\b|dow jones|\bactions?\b|\bcours (de|du|d.)|\bbitcoin\b|\bmarch[ée]s?\b|euro.?dollar|\bnvidia\b|\bapple\b.{0,10}\b(cours|action)",RegexOptions.IgnoreCase),
   askTransit=new Regex(@"\b(m[ée]tro|rer|bus|tram|transilien|train)\b.{0,40}\b(prochain|passe|arrive|horaire|quand|dans combien)|\b(prochain|prochains)\b.{0,12}\b(m[ée]tro|rer|bus|tram|train|transilien)",RegexOptions.IgnoreCase),
-  askFilms=new Regex(@"\bfilms?\b|\bs[ée]ries?\b|cin[ée]ma|\bacteur|\bactrice|r[ée]alisateur|quoi regarder|regarder ce soir|\bnetflix\b|\bdocumentaire",RegexOptions.IgnoreCase),
+  askFilms=new Regex(@"\bfilms?\b|\bs[ée]ries?\b|cin[ée]ma|\bacteur|\bactrice|r[ée]alisateur|quoi regarder|regarder ce soir|\bnetflix\b|\bdocumentaire|o[uù] (?:je peux |on peut |puis-je |est-ce que je peux )?(?:regarder|voir|trouver|streamer)\b|\bla note (?:de|d['’]|du)\b|\bimdb\b|(?:conseil|recommand|sugg[eè]r|propos)\w*[- ]+(?:moi|nous)\b.{0,40}\b(?:regarder|voir|truc|chose|thriller|polar|com[ée]die|horreur|science-fiction|sf|western|drame|policier|romance|action|animation|anim[ée]|documentaire|blockbuster|classique|p[ée]pite)|\b(?:thriller|polar|blockbuster|sitcom|dessins? anim[ée]s?)s?\b|dans le genre de|\b[àa] (?:regarder|voir)\b",RegexOptions.IgnoreCase),
   askHome=new Regex(@"\blampe|lumi[èe]re|\ballume|[ée]tein[st]?\b|\bvolets?\b|\bstores?\b|\bn[ée]on\b|\bspots?\b|temp[ée]rature (dans|du|de la|de l)|humidit|\bchambre\b|\bsalon\b|\bcuisine\b|salle de bain|toilettes|\bcouloir\b|\bbureau\b|f[ée]lix|aspirat|m[ée]nage|\bsc[èe]ne\b|bonne nuit|chauffage|\bprise\b|ruban|backlight|\btv\b|t[ée]l[ée]",RegexOptions.IgnoreCase);
  static string AssistTools(string q){
   try{
    bool outside=Regex.IsMatch(q,@"dehors|ext[ée]rieur|demain|ce soir|semaine|week|m[ée]t[ée]o|\b[àa] [A-ZÀ-Ý]",RegexOptions.IgnoreCase);
-   string tool=askGuide.IsMatch(q)?"guide":askTransit.IsMatch(q)?"transit":askAgenda.IsMatch(q)?"agenda":askHomeInfo.IsMatch(q)&&!(outside&&Regex.IsMatch(q,@"temp[ée]rature|chaud|froid|degr",RegexOptions.IgnoreCase))?"home":
+   string tool=askRecipe.IsMatch(q)||askHowCook.IsMatch(q)&&RecipeHit(q)?"recettes":askGuide.IsMatch(q)?"guide":askRoute.IsMatch(q)&&RoutePlaces(q,out _,out _)?"route":askTransit.IsMatch(q)?"transit":askAgenda.IsMatch(q)?"agenda":askHomeInfo.IsMatch(q)&&!(outside&&Regex.IsMatch(q,@"temp[ée]rature|chaud|froid|degr",RegexOptions.IgnoreCase))?"home":
     askPlaying.IsMatch(q)?"playing":askWeather.IsMatch(q)&&!Regex.IsMatch(q,@"temp[ée]rature (dans|du|de la|de l)",RegexOptions.IgnoreCase)?"weather":
     askMarkets.IsMatch(q)?"markets":askNews.IsMatch(q)?"news":askSports.IsMatch(q)&&(Regex.IsMatch(q,@"classement|ligue|league|liga|serie a|bundesliga",RegexOptions.IgnoreCase)||FindTeam(q)!=null)?"sports":
     askFilms.IsMatch(q)?"films":askWho.IsMatch(q)?"wiki":null;
+   if(tool==null&&lastTool=="route"&&(DateTime.UtcNow-lastToolAt).TotalMinutes<3&&q.Split(' ').Length<=10&&Regex.IsMatch(q,@"\b(rue|avenue|boulevard|bd|place|gare|station|porte|quai|all[ée]e)\b|\s[àa]\s+[A-ZÀ-Ý]",RegexOptions.IgnoreCase)){
+    q="combien de temps pour aller "+Regex.Replace(q,@"^(?:non|oui|plut[oô]t|je veux dire|c.est|en fait)[ ,]+","",RegexOptions.IgnoreCase);if(RoutePlaces(q,out _,out _)){tool="route";Tlog("assist follow-up route: "+q);}}
    if(tool==null){string fq=FollowUpQuery(q,out string ft);if(fq!=null){Tlog("assist follow-up "+ft+": "+fq);q=fq;tool=ft;}}
    if(tool==null)return null;
    var sw=Stopwatch.StartNew();
-   string a=tool=="transit"?ToolTransit(q):tool=="playing"?ToolPlaying():tool=="weather"?ToolWeather(q):tool=="markets"?ToolMarkets(q):tool=="guide"?ToolGuide(q):tool=="agenda"?ToolAgenda(q):
-    tool=="home"?ToolHome(q):tool=="news"?ToolNews(q):tool=="sports"?ToolSports(q):tool=="wiki"?ToolWiki(q):ToolFilms(q);
+   string a=tool=="recettes"?ToolRecipes(q):tool=="route"?ToolRoute(q):tool=="transit"?ToolTransit(q):tool=="playing"?ToolPlaying():tool=="weather"?ToolWeather(q):tool=="markets"?ToolMarkets(q):tool=="guide"?ToolGuide(q):tool=="agenda"?ToolAgenda(q):
+    tool=="home"?ToolHome(q):tool=="news"?ToolNews(q):tool=="sports"?ToolSports(q):tool=="wiki"?ToolWiki(q):(ToolScreen(q)??ToolFilms(q));
    Tlog("assist tool "+tool+" "+(a!=null?"ok":"none")+" "+sw.ElapsedMilliseconds+"ms"+(assistModule!=null?" card="+assistModule.Kind:""));
    if(a!=null){lastTool=tool;lastToolQ=q;lastToolAt=DateTime.UtcNow;if(tool=="transit"&&assistModule!=null)lastStation=assistModule.Title;}
    return a;
@@ -607,11 +741,14 @@ public sealed partial class QuickLaunch : NUIApplication {
  static string Clock(double sec){var t=TimeSpan.FromSeconds(Math.Max(0,sec));return t.TotalHours>=1?((int)t.TotalHours)+":"+t.Minutes.ToString("00")+":"+t.Seconds.ToString("00"):t.Minutes+":"+t.Seconds.ToString("00");}
  static string ToolWeather(string q){
   // a place named after "à / de / pour / sur…" (Whisper capitalises it): geocoded by Open-Meteo; otherwise home
-  string place="",at="";
+  string place="",at="",dept="";
+  var dm=Regex.Match(q,@"\s+dans\s+(?:le |la |l['’]|les )?(?:d[ée]partement\s+(?:du |de la |de l['’]|des |de |d['’])?)?(?<d>[A-ZÀ-Ý][\wÀ-ÿ'’-]*(?:[ -][\wÀ-ÿ'’-]+){0,3})\s*[?.!]*$");
+  if(dm.Success&&!Regex.IsMatch(dm.Groups["d"].Value,@"^(Paris|Bel)",RegexOptions.IgnoreCase)){dept=dm.Groups["d"].Value;q=q.Remove(dm.Index);}
   var pm=Regex.Match(q,@"\b(?:[àa]|au|aux|en|sur|pour|de|du|vers)\s+((?:[A-ZÀ-Ý][\wÀ-ÿ'’-]*)(?:[ -](?:[A-ZÀ-Ý][\wÀ-ÿ'’-]*|sur|en|de|la|le|les))*)");
   for(var mm=pm;mm.Success;mm=mm.NextMatch()){string c=mm.Groups[1].Value.Trim();if(!Regex.IsMatch(c,@"^(Paris|Bel[- ]Air|Ici|Demain|Aujourd)",RegexOptions.IgnoreCase))place=c;}
   WeatherSummary w=null;
-  if(place!=""){
+  if(place!=""&&dept!=""&&TownInDepartment(place,dept,out double tla,out double tlo,out string tn)){at=tn;w=FetchWeatherOpenMeteo(tla,tlo,"Europe/Paris");}
+  if(place!=""&&w==null){
    try{using(var c=WebClient(6)){string gj=c.GetStringAsync("https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name="+Uri.EscapeDataString(place)).GetAwaiter().GetResult();
     using(var d=JsonDocument.Parse(gj)){if(d.RootElement.TryGetProperty("results",out var res)&&res.GetArrayLength()>0){var g=res[0];at=Str(g,"name");string tz=Str(g,"timezone");
      w=FetchWeatherOpenMeteo(g.GetProperty("latitude").GetDouble(),g.GetProperty("longitude").GetDouble(),tz!=""?tz:"auto");}
@@ -721,6 +858,7 @@ public sealed partial class QuickLaunch : NUIApplication {
  static FilmCard FilmLookup(string title,string year,bool series){
   var card=series?ITunesFilm(title,year,true):WikiFilm(title,year,false);
   if(card.Poster=="")card=Merge(card,series?WikiFilm(title,year,true):ITunesFilm(title,year,false));
+  using(var c=WebClient(8))card.Poster=ResolvePoster(c,card.Poster,"",card.Title,card.Year,series);
   return card;
  }
  static FilmCard Merge(FilmCard a,FilmCard b){if(a.Poster==""&&b.Poster!="")a.Poster=b.Poster;if(a.Year=="")a.Year=b.Year;if(a.Genre=="")a.Genre=b.Genre;return a;}
@@ -820,6 +958,12 @@ public sealed partial class QuickLaunch : NUIApplication {
   ollamaTimedOut=false;lastTool=""; // the conversation moved on from the last tool
   string local=AskAgent(text,"conversation.home_assistant","",out string ltype,out _);
   if(ltype!="error"&&local!=""){assistBy="conversation.home_assistant";return local;}
+  // "éteins la lampe musique et la lampe orange": Home Assistant's own assistant takes one device at a time,
+  // so each part goes to it with the verb; only if one fails does the whole sentence go to the model.
+  string fast=FastLights(text);
+  if(fast!=null)return fast;
+  string split=SplitHomeCommand(text);
+  if(split!=null){assistBy="conversation.home_assistant";return split;}
   if((DateTime.UtcNow-assistConvAt).TotalMinutes>3)assistConv="";
   if(macUp&&!askHome.IsMatch(text)){string c=ChatDirect(text);if(c!=null)return c;}
   if(Cancelled())return "";
@@ -828,6 +972,20 @@ public sealed partial class QuickLaunch : NUIApplication {
   if(Cancelled())return "";
   assistBy="";
   return macUp?"Le Mac n’a pas répondu à temps, réessaie.":"Le Mac est en veille : l’assistant local n’est pas disponible.";
+ }
+ static string SplitHomeCommand(string text){
+  var m=Regex.Match(text.Trim().TrimEnd('.','!'),@"^(?<v>(?:peux-tu |tu peux )?(?:allume[rz]?|[ée]tein[sdt]?(?:re|s)?|[ée]teignez|coupe[rz]?|ouvre[rz]?|ferme[rz]?|baisse[rz]?|monte[rz]?|active[rz]?|d[ée]sactive[rz]?))\s+(?<rest>.+)$",RegexOptions.IgnoreCase);
+  if(!m.Success)return null;
+  var parts=Regex.Split(m.Groups["rest"].Value,@"\s*(?:,|\bet\b|\bpuis\b)\s*",RegexOptions.IgnoreCase).Select(x=>x.Trim()).Where(x=>x!="").ToList();
+  if(parts.Count<2||parts.Count>5)return null;
+  var answers=new string[parts.Count];bool ok=true;
+  Parallel.For(0,parts.Count,i=>{
+   string a=AskAgent(m.Groups["v"].Value+" "+parts[i],"conversation.home_assistant","",out string t,out _);
+   if(t=="error"||a=="")ok=false;else answers[i]=a;});
+  Tlog("assist split "+parts.Count+" parts ok="+ok);
+  if(!ok)return null;
+  var distinct=answers.Distinct().ToList();
+  return distinct.Count==1&&parts.Count>1?distinct[0]:string.Join(" ",distinct);
  }
  static string SttLabel(){return assistSttBy=="typed"?"texte":assistSttBy==macStt?"Whisper (Mac)":assistSttBy==assistStt?"Groq (Whisper)":"…";}
  static string AgentLabel(string a){if(moreLabels.TryGetValue(a,out var ml))return ml;return a=="conversation.home_assistant"?"Home Assistant (local)":a=="apple tv"?"Apple TV":a=="météo"?"Open-Meteo":a=="bourse"?"Yahoo Finance":a=="transports"?"Paris Mobilités":a==macModel?"Qwen 3.6 35B (Mac)"+(assistWeb?" + web"+(assistWebSources!=""?" ("+assistWebSources+")":""):""):a==macAgent?"Qwen 3.6 35B (Mac, outils maison)":a.Contains("groq")?"Groq":a.Contains("openrouter")?"OpenRouter":a.Contains("google")||a.Contains("gemini")?"Gemini":a;}
@@ -883,7 +1041,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   if(watchTimer!=null)return;
   if(!watchHeld){watchHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
   watchTimer=new Tizen.NUI.Timer(300000);watchTimer.Tick+=(o,e)=>{RunCheck();return true;};watchTimer.Start();
-  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a))ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);if(pendingAsk.TryDequeue(out var ask))AskText(ask);while(pendingRemap.TryDequeue(out var rm))RunRemap(rm);try{CheckTimers();}catch(Exception tx){Tlog("timers "+tx.GetType().Name);}NextToast();return true;};pumpTimer.Start();
+  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a)){long at;if(a.Length>4&&long.TryParse(a[4],out at)&&(DateTime.UtcNow-new DateTime(at,DateTimeKind.Utc)).TotalHours>3){Tlog("alert dropped (old) "+a[0]);continue;}ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");}while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);if(pendingAsk.TryDequeue(out var ask))AskText(ask);while(pendingRemap.TryDequeue(out var rm))RunRemap(rm);try{CheckTimers();}catch(Exception tx){Tlog("timers "+tx.GetType().Name);}NextToast();return true;};pumpTimer.Start();
   RunCheck();StartPush();Task.Run(()=>RcInit());Tlog("watch on");
  }
  void StopWatch(){
@@ -939,13 +1097,18 @@ public sealed partial class QuickLaunch : NUIApplication {
  }
  static void RunCheck(){
   if(System.Threading.Interlocked.Exchange(ref checking,1)==1)return;
-  Task.Run(()=>{try{try{CheckRain();}catch{}try{CheckMetro();}catch{}try{CheckMarkets();}catch{}}finally{System.Threading.Interlocked.Exchange(ref checking,0);}});
+  Task.Run(()=>{try{if(TvOff()){Tlog("checks skipped: TV off");return;}try{CheckRain();}catch{}try{CheckMetro();}catch{}try{CheckMarkets();}catch{}}finally{System.Threading.Interlocked.Exchange(ref checking,0);}});
+ }
+ static bool TvOff(){
+  try{string js=HaGet("/api/states/media_player.salon_tv_2");if(js==null)return false;
+   using(var d=JsonDocument.Parse(js)){string st=Str(d.RootElement,"state");return st=="off"||st=="standby";}}
+  catch{return false;}
  }
  // Alerts come from background threads: a Home Assistant picture is fetched here, so showing the banner on the main
  // thread (which also answers the Home key) never waits on the network.
  static void Alert(string title,string body,string icon,string timeout="0"){
   if(Regex.IsMatch(icon??"",@"^[a-z_]+\.[a-z0-9_]+$")){string pic=BannerPicture(icon);icon=pic!=""?pic:"info";}
-  pendingAlerts.Enqueue(new[]{title,body,icon,timeout});Tlog("alert "+title);
+  pendingAlerts.Enqueue(new[]{title,body,icon,timeout,DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture)});Tlog("alert "+title);
  }
  // Rain within the hour (15-minute steps, see FetchRain), once per shower.
  static void CheckRain(){
@@ -962,21 +1125,44 @@ public sealed partial class QuickLaunch : NUIApplication {
   var now=DateTime.Now;if(now.Hour<6||now.Hour>=10)return;
   if((DateTime.UtcNow-lastMetroCheck).TotalMinutes<10)return;
   lastMetroCheck=DateTime.UtcNow;var t=ParseTraffic(FetchAlertsJson());if(!t.HasAlert)return;
-  string key=now.ToString("yyyyMMdd")+t.Header;if(key==metroAlerted)return;metroAlerted=key;
+  string key=now.ToString("yyyyMMdd")+t.Header;lock(marketAlerted){LoadAlerted();if(key==metroAlerted||marketAlerted.Contains("metro:"+key))return;metroAlerted=key;marketAlerted.Add("metro:"+key);SaveAlerted();}
   Notice("Ligne 6 · "+(t.Header!=""?t.Header:"perturbée"),t.Description!=""?t.Description:t.Effect,"metro",15);
  }
  // A quote of the Bourse tab moving 3 % or more since the previous close, while its market is open: once per day and direction.
  static readonly HashSet<string> marketAlerted=new HashSet<string>();static DateTime lastMarketCheck=DateTime.MinValue;
+ // A film or a series on the Apple TV (playing or paused): stock alerts wait until it is over; a move that still
+ // stands then is shown at the next check.
+ static bool WatchingFilm(){
+  try{string js=HaGet("/api/states/"+atvEntity);if(js==null)return false;
+   using(var d=JsonDocument.Parse(js)){var r=d.RootElement;string st=Str(r,"state");if(st!="playing"&&st!="paused")return false;
+    var a=r.GetProperty("attributes");string type=Str(a,"media_content_type"),app=Str(a,"app_name");
+    if(type=="movie"||type=="tvshow"||type=="episode"||type=="video")return true;
+    return Regex.IsMatch(app,@"^(Netflix|Plex|Prime Video|Disney\+|CANAL\+|TV|Molotov|france•tv|6play|ARTE|Hulu|Free TV|Infuse|VLC|Apple TV)",RegexOptions.IgnoreCase);}}
+  catch{return false;}
+ }
+ static bool alertedLoaded;
+ static string AlertedFile(){return System.IO.Path.Combine(SharedDir("config"),"alerted.txt");}
+ static void LoadAlerted(){
+  if(alertedLoaded)return;alertedLoaded=true;
+  try{if(File.Exists(AlertedFile()))foreach(var l in File.ReadAllLines(AlertedFile()))if(l.Trim()!="")marketAlerted.Add(l.Trim());}catch{}
+ }
+ static void SaveAlerted(){
+  // today's and yesterday's only
+  string today=DateTime.Now.ToString("yyyyMMdd"),yday=DateTime.Now.AddDays(-1).ToString("yyyyMMdd");
+  try{File.WriteAllLines(AlertedFile(),marketAlerted.Where(k=>k.Contains(today)||k.Contains(yday)));}catch{}
+ }
  static void CheckMarkets(){
   var now=DateTime.Now;if(now.DayOfWeek==DayOfWeek.Saturday||now.DayOfWeek==DayOfWeek.Sunday||now.Hour<9||now.Hour>=23)return;
-  if((DateTime.UtcNow-lastMarketCheck).TotalMinutes<15)return;lastMarketCheck=DateTime.UtcNow;
+  if((DateTime.UtcNow-lastMarketCheck).TotalMinutes<15)return;
+  if(WatchingFilm()){Tlog("markets: held during a film");return;}
+  lastMarketCheck=DateTime.UtcNow;
   var list=MarketAge()<600?CachedMarkets():FetchMarkets();if(list==null)return;
   long unix=DateTimeOffset.UtcNow.ToUnixTimeSeconds();var fr=CultureInfo.GetCultureInfo("fr-FR");var hits=new List<string[]>();
   foreach(var q in list){
    if(q.Previous<=0||q.Symbol=="EURUSD=X"||unix-q.Time>1800)continue; // a closed market still shows its last session's move
    double pct=(q.Price-q.Previous)/q.Previous*100;if(Math.Abs(pct)<3)continue;
    string key=DateTimeOffset.FromUnixTimeSeconds(q.Time).ToString("yyyyMMdd")+q.Symbol+(pct>0?"+":"-");
-   lock(marketAlerted){if(!marketAlerted.Add(key))continue;}
+   lock(marketAlerted){LoadAlerted();if(!marketAlerted.Add(key))continue;SaveAlerted();}
    string cur=q.Currency=="USD"?" $":q.Currency=="EUR"?" €":"",fmt=q.Price>=1000?"N0":"N2";
    hits.Add(new[]{q.Name+" "+(pct>0?"+":"−")+Math.Abs(pct).ToString("0.0",fr)+" %","Cours "+q.Price.ToString(fmt,fr)+cur+" · clôture veille "+q.Previous.ToString(fmt,fr)+cur});
   }
@@ -1216,8 +1402,8 @@ public sealed partial class QuickLaunch : NUIApplication {
  TextLabel panelClock,panelDate,panelHint;Window panelWin;View panelBody;readonly List<PanelItem> panelItems=new List<PanelItem>();int panelSel,panelTab;Tizen.NUI.Timer panelTimer;DateTime panelLastKey;bool panelHeld;
  readonly System.Collections.Concurrent.ConcurrentQueue<Action> panelUi=new System.Collections.Concurrent.ConcurrentQueue<Action>();
  static readonly string[] panelKeys={"Up","Down","Left","Right","Return","KP_Enter","XF86Back","XF86Exit"};
- static readonly string[] panelTabs={"Maison","Métro","Météo","Bourse","Réglages"};const int tabBourse=3;
- const int panelW=780,panelH=1000;
+ static readonly string[] panelTabs={"Maison","Métro","Météo","Bourse","Recettes","Réglages"};const int tabBourse=3;
+ int panelW=panelSmallW,panelH=1000;
  static Color WithA(Color c,float a){return new Color(c.R,c.G,c.B,a);}
  static string PanelFile(){return System.IO.Path.Combine(SharedDir("config"),"panel.txt");}
  static void SavePanel(string text){try{if(!string.IsNullOrEmpty(text)&&text.Contains("|"))File.WriteAllText(PanelFile(),text);}catch{}}
@@ -1261,7 +1447,7 @@ public sealed partial class QuickLaunch : NUIApplication {
    panelWin.BackgroundColor=new Color(0,0,0,0);
    LoadPanelTheme();
    // translucent, so the picture behind (Apple TV, TV) stays visible; the room cards carry the contrast
-   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.04f,.05f,.08f,.76f):new Color(.97f,.97f,.98f,.80f),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
+   var root=new View{Size2D=new Size2D(panelW,panelH),BackgroundColor=pDark?new Color(.04f,.05f,.08f,prView!=null?.93f:.76f):new Color(.97f,.97f,.98f,prView!=null?.95f:.80f),CornerRadius=new Vector4(44,44,44,44),BorderlineWidth=1.5f,BorderlineColor=pDark?new Color(1,1,1,.18f):new Color(0,0,0,.08f),ClippingMode=ClippingModeType.ClipChildren};
    panelWin.Add(root);
    // BelAir OS's own wallpaper, cropped to the panel, under the same veil as its inner pages
    string wall=usePanelWall?PanelWallpaper():"";Tlog("panel theme dark="+pDark+" wall="+(wall==""?"none":wall+" "+(File.Exists(wall)?new FileInfo(wall).Length:0)));
@@ -1281,7 +1467,7 @@ public sealed partial class QuickLaunch : NUIApplication {
    if(hnd!=IntPtr.Zero)foreach(var k in panelKeys)if(ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabOverride)||ecore_wl2_window_keygrab_set(hnd,k,0,0,0,grabExclusive))grabbedKeys++;
    panelLastKey=DateTime.UtcNow;
    if(!panelHeld){panelHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
-   panelTimer=new Tizen.NUI.Timer(150);panelTimer.Tick+=(o,e)=>{while(panelUi.TryDequeue(out var a))try{a();}catch{}if(panelClock!=null){string hm=DateTime.Now.ToString("HH:mm");if(panelClock.Text!=hm){panelClock.Text=hm;panelDate.Text=FrenchDay(DateTime.Now.ToString("yyyy-MM-dd"));}}if(panelWin!=null&&(DateTime.UtcNow-panelLastKey).TotalSeconds>(panelTab==tabBourse?120:45)){ClosePanel();return false;}if(panelWin!=null&&panelTab==tabBourse&&panelLamp==null)BourseTick();return panelWin!=null;};panelTimer.Start();
+   panelTimer=new Tizen.NUI.Timer(150);panelTimer.Tick+=(o,e)=>{while(panelUi.TryDequeue(out var a))try{a();}catch{}if(panelClock!=null){string hm=DateTime.Now.ToString("HH:mm");if(panelClock.Text!=hm){panelClock.Text=hm;panelDate.Text=FrenchDay(DateTime.Now.ToString("yyyy-MM-dd"));}}if(panelWin!=null&&(DateTime.UtcNow-panelLastKey).TotalSeconds>PanelIdleLimit()){ClosePanel();return false;}if(panelWin!=null&&panelTab==tabBourse&&panelLamp==null)BourseTick();return panelWin!=null;};panelTimer.Start();
    Tlog("panel open keys="+grabbedKeys);
   }catch(Exception x){Tlog("panel fail "+x.GetType().Name+" "+x.Message);ClosePanel();}
  }
@@ -1290,13 +1476,13 @@ public sealed partial class QuickLaunch : NUIApplication {
   panelLamp=null;bourseDetail=null;ddChart=null;
   while(panelBody.ChildCount>0){var c=panelBody.GetChildAt(0);panelBody.Remove(c);c.Dispose();}
   panelItems.Clear();
-  int tx=panelW-40;
-  for(int i=panelTabs.Length-1;i>=0;i--){int tw=26+panelTabs[i].Length*12;tx-=tw;
+  int tx=panelW-40;bool bigRecipe=prView!=null&&panelTab==tabRecipes;
+  for(int i=panelTabs.Length-1;i>=0&&!bigRecipe;i--){int tw=18+(int)(panelTabs[i].Length*10.5);tx-=tw;
    bool act=i==panelTab;var t=new View{Position2D=new Position2D(tx,32),Size2D=new Size2D(tw,48),CornerRadius=new Vector4(24,24,24,24),BackgroundColor=act?(pDark?new Color(1,1,1,.94f):pAccent):pTile};
-   var l=PL(panelTabs[i],0,0,tw,48,18,act?(pDark?new Color(.07f,.08f,.12f,1):new Color(1,1,1,1)):pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;t.Add(l);panelBody.Add(t);
-   panelItems.Add(new PanelItem{Kind="tab",Id=i.ToString(),Name=panelTabs[i],Card=t,Row=-1,Col=i});tx-=10;}
+   var l=PL(panelTabs[i],0,0,tw,48,17,act?(pDark?new Color(.07f,.08f,.12f,1):new Color(1,1,1,1)):pWhite);l.HorizontalAlignment=HorizontalAlignment.Center;t.Add(l);panelBody.Add(t);
+   panelItems.Add(new PanelItem{Kind="tab",Id=i.ToString(),Name=panelTabs[i],Card=t,Row=-1,Col=i});tx-=8;}
   if(panelHint!=null)panelHint.Text=panelTab==tabBourse?"←/→ onglets ou période · ↑/↓ choisir · OK fiche détaillée · Retour":"←/→ onglets · ↑/↓ choisir · OK détails · OK long allumer/éteindre · Retour";
-  if(panelTab==0)BuildHomeTab();else if(panelTab==1)BuildMetroTab();else if(panelTab==2)BuildWeatherTab();else if(panelTab==tabBourse)BuildBourseTab();else BuildSettingsTab();
+  if(panelTab==0)BuildHomeTab();else if(panelTab==1)BuildMetroTab();else if(panelTab==2)BuildWeatherTab();else if(panelTab==tabBourse)BuildBourseTab();else if(panelTab==tabRecipes)BuildRecipesTab();else BuildSettingsTab();
   panelSel=focusTabs?panelItems.FindIndex(x=>x.Kind=="tab"&&x.Col==panelTab):Math.Max(0,panelItems.FindIndex(x=>x.Kind!="tab"));
   PaintPanel();
  }
@@ -1709,6 +1895,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   }catch{}
   EndHold();panelShown=false;panelWin=null;panelBody=null;panelLamp=null;panelClock=null;panelDate=null;panelHint=null;bourseRows.Clear();bourseHero=null;bourseDetail=null;ddChart=null;panelTimer?.Stop();panelTimer=null;panelItems.Clear();
   if(panelHeld){panelHeld=false;haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}
+  if(!prResizing){prView=null;panelW=panelSmallW;}
   Tlog("panel closed");
   var t=new Tizen.NUI.Timer(1500);t.Tick+=(o,e)=>{if(panelWin==null)TrimMemory();return false;};t.Start();
  }
@@ -1765,6 +1952,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   if(e.Key.State!=Key.StateType.Down)return;
   panelLastKey=DateTime.UtcNow;
   if((k=="Return"||k=="KP_Enter")&&holdItem!=null)return; // key repeat while held
+  if(panelTab==tabRecipes&&RecipesPanelKey(k))return;
   if(k=="XF86Back"||k=="XF86Exit"){if(bourseDetail!=null)CloseBourseDetail();else if(panelLamp!=null)CloseLampSheet();else ClosePanel();return;}
   if(panelItems.Count==0)return;var cur=panelItems[Math.Max(0,Math.Min(panelSel,panelItems.Count-1))];
   if(cur.Kind=="tab"&&panelLamp==null&&(k=="Left"||k=="Right")){int t=panelTab+(k=="Left"?-1:1);if(t>=0&&t<panelTabs.Length){panelTab=t;BuildPanelTab(true);}return;}
@@ -2093,7 +2281,7 @@ public sealed partial class QuickLaunch : NUIApplication {
  static void RunRemap(string act){
   try{
    if(act=="none")return;
-   if(act=="panel"){self?.TogglePanel(0);return;}
+   if(act=="panel"){if(miniMod!=null&&self!=null&&self.assistWin==null&&self.panelWin==null){self.ReopenScreen();return;}self?.TogglePanel(0);return;}
    if(act=="home"){LaunchApp("com.samsung.tv.bixby-promotion");return;}
    if(act=="backlight"){ToggleBacklight();return;}
    if(act=="assist"){self?.Assist();return;}
@@ -2102,6 +2290,16 @@ public sealed partial class QuickLaunch : NUIApplication {
     string url=act.Substring(7);int r0=connect_source(13);if(r0>=0)LaunchApp("org.tizen.tv-viewer");
     Task.Run(()=>{HaPost("/api/services/media_player/turn_on","{\"entity_id\":\""+atvEntity+"\"}");
      bool ok=HaPost("/api/services/media_player/play_media","{\"entity_id\":\""+atvEntity+"\",\"media_content_type\":\"url\",\"media_content_id\":"+JsonSerializer.Serialize(url)+"}");Tlog("assist open url "+ok);});
+    return;}
+   if(act.StartsWith("atvopen:")){
+    // the title's page link first (it opens the app on it); if the Apple TV refuses the link, the app alone
+    string rest=act.Substring(8);int bar=rest.IndexOf('|');if(bar<0)return;string name=rest.Substring(0,bar),url=rest.Substring(bar+1);
+    int r1=connect_source(13);if(r1>=0)LaunchApp("org.tizen.tv-viewer");
+    Task.Run(()=>{try{string ent="{\"entity_id\":\""+atvEntity+"\"}";HaPost("/api/services/media_player/turn_on",ent);
+     bool page=HaPost("/api/services/media_player/play_media","{\"entity_id\":\""+atvEntity+"\",\"media_content_type\":\"url\",\"media_content_id\":"+JsonSerializer.Serialize(url)+"}");
+     if(page)System.Threading.Thread.Sleep(1200);
+     bool app=HaPost("/api/services/media_player/select_source","{\"entity_id\":\""+atvEntity+"\",\"source\":"+JsonSerializer.Serialize(name)+"}");
+     Tlog("screen deep "+name+" page="+page+" app="+app+" "+url);}catch(Exception x){Tlog("screen deep "+x.GetType().Name);}});
     return;}
    if(act.StartsWith("app:")){LaunchApp(act.Substring(4));return;}
    if(act.StartsWith("src:")){int r=connect_source(int.Parse(act.Substring(4)));Tlog("remap source rc="+r);if(r>=0)LaunchApp("org.tizen.tv-viewer");return;}
@@ -2321,6 +2519,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   string panelText;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_panel",out panelText))SavePanel(panelText);
   string panelTheme,panelWall;bool gotTheme=e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_theme",out panelTheme);e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_wall",out panelWall);
   if(gotTheme){SaveTheme(panelTheme,panelWall);string other;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_watch",out other)&&!e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_toggle",out other)){if(idleTimer==null&&!watchHeld&&panelWin==null)Exit();return;}}
+  string panelRecipe;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_recipe",out panelRecipe)){ShowPanelRecipe(panelRecipe??"");KeepWarm();return;}
   string panelToggle;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_toggle",out panelToggle)){int ptab=0;string pt;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_panel_tab",out pt))int.TryParse(pt,out ptab);TogglePanel(ptab);if(panelWin!=null)KeepWarm();else if(idleTimer==null)Exit();return;}
   string remapText;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_remap",out remapText)){SetRemap(remapText);string w0;if(!e.ReceivedAppControl.ExtraData.TryGet("quiet_watch",out w0)){if(idleTimer==null)Exit();return;}}
   string privacy,privacyReq;bool wantPrivacy=e.ReceivedAppControl.ExtraData.TryGet("quiet_privacy",out privacy)&&!string.IsNullOrEmpty(privacy);
@@ -2358,6 +2557,12 @@ public sealed partial class QuickLaunch : NUIApplication {
   string mobRequest;bool wantMob=e.ReceivedAppControl.ExtraData.TryGet("quiet_mobility_request",out mobRequest)&&mobRequest=="1";
   string findRequest;bool wantFind=e.ReceivedAppControl.ExtraData.TryGet("quiet_find_request",out findRequest)&&findRequest=="1";
   string mapRequest;bool wantMap=e.ReceivedAppControl.ExtraData.TryGet("quiet_basemap_request",out mapRequest)&&!string.IsNullOrEmpty(mapRequest);
+  string recRequest;
+  if(e.ReceivedAppControl.ExtraData.TryGet("quiet_recipes_request",out recRequest)&&!string.IsNullOrEmpty(recRequest)){
+   haLast=DateTime.UtcNow;System.Threading.Interlocked.Increment(ref haBusy);string rr=recRequest;
+   Task.Run(()=>{try{if(rr.StartsWith("id:"))ReplyRecipes("quiet_recipe",FetchRecipeJson(rr.Substring(3)));else ReplyRecipes("quiet_recipes",FetchRecipesJson(rr=="fresh"));}catch{}finally{haLast=DateTime.UtcNow;System.Threading.Interlocked.Decrement(ref haBusy);}});
+   KeepWarm();return;
+  }
   if(wantMedia||wantFelix||wantSeries||wantFacts||wantMob||wantMap||wantFind){
    haLast=DateTime.UtcNow;System.Threading.Interlocked.Increment(ref haBusy);bool hubs=mediaRequest=="all",wm=wantMedia,wf=wantFelix,live=felixRequest=="2";string sr=wantSeries?seriesRequest:null;bool wfa=wantFacts,wmo=wantMob,wfi=wantFind;string mq=wantMap?mapRequest:null;
    Task.Run(()=>{try{
@@ -3067,9 +3272,12 @@ public sealed partial class QuickLaunch : NUIApplication {
    foreach(var ext in new[]{".jpg",".png",".webp"}){string existing=System.IO.Path.Combine(dir,key+ext);if(File.Exists(existing))return existing;}
    using(var response=client.GetAsync(url).GetAwaiter().GetResult()){
     string type=response.Content.Headers.ContentType?.MediaType??"";
-    if(!response.IsSuccessStatusCode||!type.StartsWith("image/"))return "";
+    if(!response.IsSuccessStatusCode||type.StartsWith("text/"))return "";
     var bytes=response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
     if(bytes.Length<256||bytes.Length>4000000)return "";
+    bool jpg=bytes[0]==0xFF&&bytes[1]==0xD8,png=bytes[0]==0x89&&bytes[1]==0x50,webp=bytes[8]==(byte)'W'&&bytes[9]==(byte)'E';
+    if(!jpg&&!png&&!webp)return "";
+    type=jpg?"jpg":png?"png":"webp";
     string path=System.IO.Path.Combine(dir,key+(type.Contains("png")?".png":type.Contains("webp")?".webp":".jpg"));
     File.WriteAllBytes(path+".part",bytes);File.Move(path+".part",path,true);
     return path;
