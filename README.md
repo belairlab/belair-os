@@ -81,6 +81,8 @@ Le bouton micro de la télécommande se tient enfoncé comme un talkie-walkie. L
 - Et aussi : maison (lumières, températures), programme télé, actualités, football, Wikipédia, agenda, minuteurs, volume et entrées de la TV, recherche web.
 - **Mémoire** : les questions des 15 dernières minutes (« et demain ? », « et à Lyon ? ») et les notes « Souviens-toi que… ».
 
+![Carte de l'assistant : « Je mange quoi ce soir ? »](docs/screenshots/assistant-recette.jpg)
+
 Une fois un film ou une recette choisi, la carte se réduit en vignette en haut à droite et y reste (jusqu'à « Fermer ») ; la touche IA la rouvre.
 
 ## Recettes
@@ -89,9 +91,7 @@ L'onglet **Recettes** affiche le livre de recettes de la maison (un site perso, 
 
 ![Recettes](docs/screenshots/recettes.jpg)
 
-| | |
-|---|---|
-| ![Recette · ingrédients](docs/screenshots/recette.jpg) | ![Recette · étape](docs/screenshots/recette-etape.jpg) |
+![Recette · une étape](docs/screenshots/recette-etape.jpg)
 
 ## Actualités
 

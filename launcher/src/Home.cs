@@ -254,6 +254,7 @@ public sealed partial class QuietHome : NUIApplication
  protected override void OnAppControlReceived(AppControlReceivedEventArgs e)
  {
   base.OnAppControlReceived(e);
+  if(ShotMessage(e))return;
   string requested="";
   e.ReceivedAppControl.ExtraData.TryGet("quiet_page",out requested);
   if(requested!=null&&requested.StartsWith("show:")&&requested!="show:ambient-next"&&requested!="show:photos"&&!requested.StartsWith("show:config:")&&requested!="show:picker"){lastInput=DateTime.Now;CloseAmbient();CloseOverlays();}

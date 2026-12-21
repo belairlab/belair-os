@@ -1041,7 +1041,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   if(watchTimer!=null)return;
   if(!watchHeld){watchHeld=true;System.Threading.Interlocked.Increment(ref haBusy);}KeepWarm();
   watchTimer=new Tizen.NUI.Timer(300000);watchTimer.Tick+=(o,e)=>{RunCheck();return true;};watchTimer.Start();
-  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a)){long at;if(a.Length>4&&long.TryParse(a[4],out at)&&(DateTime.UtcNow-new DateTime(at,DateTimeKind.Utc)).TotalHours>3){Tlog("alert dropped (old) "+a[0]);continue;}ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");}while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);if(pendingAsk.TryDequeue(out var ask))AskText(ask);while(pendingRemap.TryDequeue(out var rm))RunRemap(rm);try{CheckTimers();}catch(Exception tx){Tlog("timers "+tx.GetType().Name);}NextToast();return true;};pumpTimer.Start();
+  pumpTimer=new Tizen.NUI.Timer(500);pumpTimer.Tick+=(o,e)=>{if(closeRequested){closeRequested=false;bannerQueue.Clear();if(banner!=null)CloseBanner();}while(pendingAlerts.TryDequeue(out var a)){long at;if(a.Length>4&&long.TryParse(a[4],out at)&&(DateTime.UtcNow-new DateTime(at,DateTimeKind.Utc)).TotalHours>3){Tlog("alert dropped (old) "+a[0]);continue;}ShowBanner(a[0],a[1],Tint(a[2]),a[2],a.Length>3?a[3]:"0");}while(pendingNotices.TryDequeue(out var n))toastQueue.Enqueue(n);if(pendingAsk.TryDequeue(out var ask))AskText(ask);while(pendingRemap.TryDequeue(out var rm))RunRemap(rm);while(pendingShot.TryDequeue(out var sr))try{StartShot(sr);}catch(Exception sx){shotBusy=false;Tlog("shot "+sx.GetType().Name);}try{CheckTimers();}catch(Exception tx){Tlog("timers "+tx.GetType().Name);}NextToast();return true;};pumpTimer.Start();
   RunCheck();StartPush();Task.Run(()=>RcInit());Tlog("watch on");
  }
  void StopWatch(){
@@ -1058,6 +1058,7 @@ public sealed partial class QuickLaunch : NUIApplication {
       WsSend(ws,"{\"id\":1,\"type\":\"subscribe_events\",\"event_type\":\"belair_notify\"}",ct);
       WsSend(ws,"{\"id\":3,\"type\":\"subscribe_events\",\"event_type\":\"belair_close\"}",ct);
       WsSend(ws,"{\"id\":5,\"type\":\"subscribe_events\",\"event_type\":\"belair_ask\"}",ct);
+      WsSend(ws,"{\"id\":6,\"type\":\"subscribe_events\",\"event_type\":\"belair_shot\"}",ct);
       WsSend(ws,"{\"id\":4,\"type\":\"subscribe_trigger\",\"trigger\":{\"platform\":\"state\",\"entity_id\":\"media_player.appletv_appletv\"}}",ct);
       WsSend(ws,"{\"id\":2,\"type\":\"subscribe_trigger\",\"trigger\":{\"platform\":\"state\",\"entity_id\":\"vacuum.felix\"}}",ct);
       Tlog("push connected");
@@ -1067,6 +1068,7 @@ public sealed partial class QuickLaunch : NUIApplication {
         var r=doc.RootElement;if(Str(r,"type")!="event")continue;var ev=r.GetProperty("event");
         int sid=r.GetProperty("id").GetInt32();
         if(sid==3){closeRequested=true;Tlog("close requested");continue;}
+        if(sid==6){QueueShot(ev.GetProperty("data"));Tlog("shot request");continue;}
         if(sid==5){string t=Str(ev.GetProperty("data"),"text");if(t!=""){pendingAsk.Enqueue(t);Tlog("ask "+t);}continue;}
         // The Apple TV remote's centre click toggles play/pause: with a banner up, take it as "close" and put playback back as it was.
         if(sid==4){if(!bannerVisible||DateTime.UtcNow<ignoreAtvUntil)continue;var tr=ev.GetProperty("variables").GetProperty("trigger");string f=Str(tr.GetProperty("from_state"),"state"),t=Str(tr.GetProperty("to_state"),"state");
@@ -2510,6 +2512,7 @@ public sealed partial class QuickLaunch : NUIApplication {
   base.OnAppControlReceived(e);Tlog("recv up="+(int)(DateTime.Now-procStart).TotalMilliseconds+"ms");
   // Commands that act on the home (Home Assistant services, Apple TV, Plex, banners) are accepted from BelAir's Home only.
   string caller="";try{caller=e.ReceivedAppControl.CallerApplicationId??"";}catch{}
+  string shotDone;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_shot_done",out shotDone)){if(caller=="com.samsung.tv.bixby-promotion")HomeShotDone(shotDone??"");return;}
   if(caller!="com.samsung.tv.bixby-promotion"){
    foreach(var key in new[]{"quiet_ha_calls","quiet_ha_calls_silent","quiet_ha_domain","quiet_ha_batch","quiet_channel","quiet_plex_play","quiet_govee_scene","quiet_toast","quiet_remap","quiet_privacy","quiet_privacy_request"}){
     string v;if(e.ReceivedAppControl.ExtraData.TryGet(key,out v)){Tlog("refused "+key+" from "+(caller==""?"?":caller));if(idleTimer==null&&!watchHeld)Exit();return;}
